@@ -11,11 +11,11 @@
   "contributes": {
     "sessionMessages": true,
     "session": {
-      "instructions": "授权内 delegate 派活，task 记账。派完结束本轮，不等子会话。回执唤醒后查账。额度耗尽或故障，换 provider 或 harness 先问用户。\n",
+      "instructions": "Delegate in scope, log via task and end your turn. Receipts wake you. On quota or service errors, ask before switching provider or harness.\n",
       "tools": [
         {
           "name": "task",
-          "description": "upsert 建任务或修订，delegationIds 挂本版。修订和 close 须带 expectedVersion。list 查账和待办。",
+          "description": "Link delegationIds on upsert. Pass expectedVersion to revise or close.",
           "inputSchema": {
             "type": "object",
             "properties": {

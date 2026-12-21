@@ -1,10 +1,11 @@
 import type {
-  ApprovalItem, Delegation, DelegationItem, DelegationTree, PluginViewItem, QuestionItem, SessionEvent, SessionItem,
+  Delegation, DelegationItem, DelegationTree, PluginViewItem, QuestionItem, SessionEvent, SessionItem,
   Snapshot, TurnError,
 } from "@tenonade/protocol";
 import type { Ledger } from "./ledger.ts";
 
-const waits = ["等人", "阻塞或 unknown", "等 agent", "待核对"];
+const labels = ["等人", "阻塞或 unknown", "等 agent", "待核对"];
+const waits = ["Waiting for user", "Blocked or unknown", "Waiting for agent", "Needs review"];
 interface Row extends PluginViewItem { rank: number }
 
 export function providerError(error: TurnError) {
@@ -13,7 +14,7 @@ export function providerError(error: TurnError) {
 
 export class Queue {
   readonly cards = new Map<string, DelegationItem>();
-  readonly dialogs = new Map<string, Map<string, ApprovalItem | QuestionItem>>();
+  readonly dialogs = new Map<string, Map<string, QuestionItem>>();
   readonly failures = new Map<string, TurnError>();
   readonly unavailable = new Map<string, string>();
   tree?: DelegationTree;
@@ -29,7 +30,7 @@ export class Queue {
 
   item(sessionId: string, item: SessionItem) {
     if (item.type === "delegation") this.cards.set(item.id, item);
-    if (item.type === "approval" || item.type === "question") {
+    if (item.type === "question") {
       const dialogs = this.dialogs.get(sessionId) ?? new Map();
       if (item.status === "pending") dialogs.set(item.id, item);
       else dialogs.delete(item.id);
@@ -56,20 +57,21 @@ export class Queue {
     return current?.id;
   }
 
-  rows(root: string, ledger: Ledger) {
+  rows(root: string, ledger: Ledger, human = false) {
     const rows: Row[] = [];
     const add = (rank: number, title: string, detail: string) =>
-      rows.push({ rank, title: waits[rank] + " · " + title, detail: root + " · " + detail });
+      rows.push({ rank, title: (human ? labels : waits)[rank] + " · " + title, detail: root + " · " + detail });
     for (const dialogs of this.dialogs.values()) {
       for (const item of dialogs.values()) {
-        add(0, item.type === "approval" ? "审批" : "提问", item.id + " " + [...item.prompt].slice(0, 160).join(""));
+        add(0, human ? "提问" : "Question", item.id + " " + [...item.prompt].slice(0, 160).join(""));
       }
     }
-    for (const [id, reason] of this.unavailable) add(1, "订阅中断", id + " " + reason);
-    for (const id of this.tree?.incompleteDevices ?? []) add(1, "设备状态未知", id);
+    for (const [id, reason] of this.unavailable) add(1, human ? "订阅中断" : "Subscription interrupted", id + " " + reason);
+    for (const id of this.tree?.incompleteDevices ?? []) add(1, human ? "设备状态未知" : "Device status unknown", id);
     for (const [id, error] of this.failures) {
       add(1, error.kind, id + (error.retryAt ? " · retryAt " + error.retryAt : "") +
-        (providerError(error) ? " · 请先询问用户是否更换 provider 或 harness" : ""));
+        (providerError(error) ? human ? " · 请先询问用户是否更换 provider 或 harness" :
+          " · Ask the user before switching provider or harness" : ""));
     }
     const cards = [...this.cards.values()];
     for (const card of cards) {

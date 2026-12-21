@@ -5,14 +5,14 @@ import { Queue, providerError } from "./queue.ts";
 import type { Host } from "./rpc.ts";
 
 export class Root {
-  readonly binding: SessionBound["params"];
+  readonly binding: Pick<SessionBound["params"], "sessionId">;
   readonly host: Host;
   readonly ledger: Ledger;
   readonly queue = new Queue();
   readonly stop = new AbortController();
   readonly watching = new Set<string>();
 
-  constructor(host: Host, dataDir: string, binding: SessionBound["params"]) {
+  constructor(host: Host, dataDir: string, binding: Pick<SessionBound["params"], "sessionId">) {
     this.host = host;
     this.binding = binding;
     this.ledger = new Ledger(dataDir, binding.sessionId);
@@ -73,7 +73,7 @@ export class Root {
 
   private remind(reason: string) {
     const { sessionId } = this.binding;
-    void this.host.wake(sessionId, "【注意力队列】" + reason + "。用 task list 核对，先问用户，不自行重派或换服务。")
+    void this.host.wake(sessionId, reason + ". Check the ledger with task list. Ask the user before retrying or switching provider or harness.")
       .catch((error: Error) => {
         if (this.stop.signal.aborted) return;
         this.queue.unavailable.set(sessionId, error.message);
@@ -86,7 +86,7 @@ export class Root {
     if (event.type === "TurnEnded" && event.error && providerError(event.error)) {
       const edge = [...this.queue.cards.values()].find(c => c.delegation.childSessionId === event.sessionId);
       if (edge && edge.delegation.parentSessionId !== this.binding.sessionId && edge.notification !== "none") {
-        this.remind("下级委派遇到 " + event.error.kind);
+        this.remind("A nested delegation failed with " + event.error.kind);
       }
     }
     if (event.type === "ItemDelta" && event.field === "result") {
@@ -101,10 +101,10 @@ export class Root {
       return;
     }
     if (event.type === "ItemAdded" || event.type === "ItemUpdated") {
-      if (!["delegation", "subagent", "approval", "question"].includes(event.item.type)) return;
+      if (!["delegation", "subagent", "question"].includes(event.item.type)) return;
       const item = event.item;
       if (item.type === "delegation" && item.notification !== "none" && item.delegation.state === "unknown" &&
-          this.queue.cards.get(item.id)?.delegation.state !== "unknown") this.remind("委派状态变为 unknown");
+          this.queue.cards.get(item.id)?.delegation.state !== "unknown") this.remind("A delegation entered the unknown state");
       this.follow(item);
     }
     if (this.queue.event(event)) this.host.changed();

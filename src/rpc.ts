@@ -14,7 +14,7 @@ export interface Host {
 
 export function send(message: PluginRpcMessage) {
   const line = JSON.stringify(message);
-  if (Buffer.byteLength(line) > 1024 * 1024) throw new Error("插件回复超过 1 MiB");
+  if (Buffer.byteLength(line) > 1024 * 1024) throw new Error("Plugin response exceeds 1 MiB");
   process.stdout.write(line + "\n");
 }
 

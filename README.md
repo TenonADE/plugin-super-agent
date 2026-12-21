@@ -15,7 +15,7 @@ tenon plugin install ./package
 tenon plugin enable super-agent
 ```
 
-安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。
+安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 

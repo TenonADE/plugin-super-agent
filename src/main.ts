@@ -36,19 +36,19 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
       return null;
     case "tool.call": {
       const root = roots.get(request.params.sessionId);
-      if (!root) throw new Error("已失效");
-      if (request.params.name !== "task") throw new Error("未知工具");
+      if (!root) throw new Error("Session is no longer bound");
+      if (request.params.name !== "task") throw new Error("Unknown tool");
       return { type: "PluginToolResult", text: await root.task(request.params.arguments) };
     }
     case "view.get": {
       await Promise.all([...roots.values()].map(refresh));
       const entries = [...roots.entries()];
-      const items = entries.flatMap(([id, r]) => r.queue.rows(id, r.ledger))
+      const items = entries.flatMap(([id, r]) => r.queue.rows(id, r.ledger, true))
         .sort((a, b) => a.rank - b.rank).map(({ title, detail }) => ({ title, detail }));
       return { items };
     }
     case "action.invoke":
-      if (request.params.actionId !== "refresh") throw new Error("未知动作");
+      if (request.params.actionId !== "refresh") throw new Error("Unknown action");
       for (const root of roots.values()) {
         if (root.queue.unavailable.size) bind(root.binding);
       }
@@ -59,7 +59,7 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
       for (const root of roots.values()) root.close();
       return null;
     default:
-      throw new Error("不支持的方法");
+      throw new Error("Unsupported method");
   }
 }
 

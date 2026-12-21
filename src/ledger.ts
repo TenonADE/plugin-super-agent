@@ -44,13 +44,13 @@ export class Ledger {
     const taskId = input.taskId ?? randomUUID();
     const last = this.versions.findLast(v => v.taskId === taskId);
     if (last?.version !== input.expectedVersion || (!last && input.op === "close")) {
-      throw new Error("版本冲突，当前版本 " + (last?.version ?? "不存在"));
+      throw new Error("Version conflict. Current version is " + (last?.version ?? "missing"));
     }
-    if (last?.closed) throw new Error("任务已结束");
-    const title = (input.title ?? last?.title ?? input.request)?.trim();
-    if (!title) throw new Error("请提供任务标题或要求");
+    if (last?.closed) throw new Error("Task already closed");
+    const title = input.title ?? last?.title ?? input.request;
+    if (!title?.trim()) throw new Error("Provide a title or request");
     const delegationIds = [...new Set(input.delegationIds)];
-    if (delegationIds.some(id => this.owner(id))) throw new Error("委派已关联任务版本，不能改挂");
+    if (delegationIds.some(id => this.owner(id))) throw new Error("Delegation already linked to a task version");
     const next: Version = {
       taskId, version: (last?.version ?? 0) + 1, title, request: input.request ?? last?.request,
       closed: input.op === "close", delegationIds, receipts: [],
