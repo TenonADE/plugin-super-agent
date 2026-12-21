@@ -13,6 +13,7 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   const manifest = decodePluginManifest(JSON.parse(readFileSync("tenon-plugin.json", "utf8")));
   const { instructions, tools } = manifest.contributes.session!;
   assert.deepEqual(tools!.map(t => t.name), ["task"]);
+  assert.equal(manifest.contributes.coordinator, true);
   assert.equal(manifest.contributes.sessionMessages, true);
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
