@@ -167,3 +167,17 @@ test("模型可见的待办使用英文，保留用户任务原文", async t => 
   await root.task({ op: "upsert", title: "测试", request, delegationIds: ["a"] });
   assert.equal(JSON.parse(await root.task({ op: "list" })).versions[0].request, request);
 });
+
+test("创建高权限子会话要等人授权，各自的队列只列出本会话的任务", async t => {
+  const pending = card("pi", "queued");
+  delete pending.delegation.childSessionId;
+  pending.delegation.permissionRequest = { parentMode: "auto", requestedMode: "full-access", harness: "pi" };
+  const { root } = await setup(t, [pending]);
+  const second = await setup(t);
+  const rows = root.queue.rows("root", root.ledger, true);
+  assert.equal(rows[0].rank, 0);
+  assert.match(rows[0].detail!, /等待用户授权 pi auto → full-access/);
+  assert.equal(second.root.queue.rows("other", second.root.ledger).length, 0);
+  pending.delegation.permissionRequest.decision = "allowOnce";
+  assert.equal(root.queue.rows("root", root.ledger)[0].rank, 2);
+});

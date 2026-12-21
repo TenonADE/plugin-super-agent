@@ -84,6 +84,12 @@ export class Queue {
       const branch = this.branch(root, d);
       const owner = branch && ledger.owner(branch);
       const label = owner ? owner.title + " v" + owner.version : [...(card?.task || d.id)].slice(0, 80).join("");
+      const ask = d.permissionRequest;
+      if (d.state === "queued" && ask && !ask.decision) {
+        add(0, label, [d.id, human ? "等待用户授权" : "User authorization required", ask.harness,
+          ask.parentMode + " → " + ask.requestedMode].join(" "));
+        continue;
+      }
       if (d.state === "awaiting_input" && (card?.pending?.length ||
         (d.childSessionId && this.dialogs.get(d.childSessionId)?.size))) continue;
       if (d.childSessionId && this.failures.has(d.childSessionId)) continue;

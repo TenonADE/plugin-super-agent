@@ -1,8 +1,20 @@
 # plugin-super-agent
 
-Tenon 官方协调插件。根会话按用户授权派活并记账，结束本轮。委派回执唤醒它后，按任务版本核对结果并跟进。
+Tenon 官方协调插件。可创建多个 Super Agent，各自管理一个或多个项目。不同 Super Agent 可以负责相同项目。每个根会话独立记账、收取回执、核对结果。
 
-## 构建与启用
+## 使用
+
+随 daemon 提供的 Super Agent 默认关闭。在桌面侧栏点“启用 Super Agent”，选择负责的项目，发送第一条任务。之后可点“新建 Super Agent”，也可在会话设置中增减项目。命令行等效操作如下。
+
+```sh
+tenon plugin enable super-agent
+tenon session create --project "$APP" --runtime "$RUNTIME" --title "发布检查" --managed-project "$API"
+tenon session plugins "$ROOT" --managed-project "$API" --managed-project "$DOCS"
+```
+
+主项目始终是工作目录。`list_projects` 列出可选项目。委派给本机其他项目时用 `projectId`，跨机选择来源仓库时用 `sourceProjectId`。项目范围不授予读取其他会话的权限。需要旧会话背景时由用户显式 `@` 引用。内置记忆启用后，默认读写此 Super Agent 自己的记忆，显式传 `projectId` 才使用项目记忆。
+
+## 开发与构建
 
 用 Node 24 和 pnpm。在同一目录下检出 `protocol/` 和 `plugins/super-agent/`，先构建协议。
 
@@ -11,16 +23,14 @@ Tenon 官方协调插件。根会话按用户授权派活并记账，结束本�
 cd plugins/super-agent
 pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
-tenon plugin install ./package
-tenon plugin enable super-agent
 ```
 
-安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
+完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 
 - 用 `task` 的 `upsert` 新建任务，提供标题或要求。可自定 `taskId`，省略时自动生成。用 `delegationIds` 关联本版派出的委派，和 `delegate` 使用相同 ID。
 - 修订和 `close` 都要带 `taskId` 和当前 `expectedVersion`。新版本保留任务要求，旧版委派不能改挂。下级委派沿父链归到同一版本。回执按父会话、委派 ID 和 revision 去重，迟到也归原版。
 - `list` 返回版本、回执、整棵委派树和注意力队列。可用 `taskId` 筛选版本。账本按根会话分文件保存在宿主分配的插件数据目录。
-- 队列依次显示等人、阻塞或 unknown、等 agent、待核对。跨机只使用宿主提供的委派状态和待办引用。额度耗尽或服务故障时显示错误分类和可用的重试时间，先问用户，不自动换 provider 或 harness。
+- 队列依次显示等人、阻塞或 unknown、等 agent、待核对。创建更高权限的其他 harness 会话时，待授权的委派列为等人，显示目标与新旧档位。只能由用户授权。跨机只使用宿主提供的委派状态和待办引用。额度耗尽或服务故障时显示错误分类和可用的重试时间，先问用户，不自动换 provider 或 harness。
 - 常规回执由内核唤醒直接父会话。委派新变为 unknown 或非直属委派发生服务故障时，插件提醒根会话查账。该委派选择 `notification: "none"` 时不提醒。刷新动作重新读取委派树并重试中断的订阅。
