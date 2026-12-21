@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import type { Delegation, DelegationItem, SessionEvent, SessionItem, Snapshot } from "@tenonade/protocol";
+import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
+import type { HostRequest } from "@tenonade/protocol/plugin-rpc";
+import { Ledger } from "../src/ledger.ts";
+import { Root } from "../src/root.ts";
+import type { Host } from "../src/rpc.ts";
+
+test("清单只注入协调说明和 task，按宿主算法估算", () => {
+  const manifest = decodePluginManifest(JSON.parse(readFileSync("tenon-plugin.json", "utf8")));
+  const { instructions, tools } = manifest.contributes.session!;
+  assert.deepEqual(tools!.map(t => t.name), ["task"]);
+  assert.equal(manifest.contributes.sessionMessages, true);
+  const estimate = (s: string) => Math.ceil([...s].length / 4);
+  assert.equal(estimate(instructions!), 20);
+  assert.equal(estimate(JSON.stringify(tools![0])), 125);
+});
+
+function dir(t: TestContext) {
+  const path = mkdtempSync(".test-");
+  t.after(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+
+function card(id: string, state: Delegation["state"], parent = "root", child = "child-" + id): DelegationItem {
+  return {
+    type: "delegation", id: parent + "/" + id, status: "running", task: id, notification: "after_turn",
+    delegation: { type: "Delegation", id, rootSessionId: "root", parentSessionId: parent,
+      childSessionId: child, depth: parent === "root" ? 1 : 2, deviceId: "local", runtimeId: "r",
+      projectId: "p", state, revision: 1 },
+  };
+}
+
+test("修订和结束都要核对版本，历史委派不可改挂，重启后按根隔离", t => {
+  const path = dir(t);
+  const ledger = new Ledger(path, "root");
+  const first = ledger.revise({ op: "upsert", title: "开发", delegationIds: ["d1"] });
+  const taskId = first.taskId;
+  assert.equal(first.version, 1);
+  assert.throws(() => ledger.revise({ op: "upsert", taskId }), /版本冲突/);
+  assert.throws(() => ledger.revise({ op: "close", taskId, expectedVersion: 2 }), /版本冲突/);
+  assert.throws(() => ledger.revise({ op: "upsert", taskId, expectedVersion: 1, delegationIds: ["d1"] }), /不能改挂/);
+  const second = ledger.revise({ op: "upsert", taskId, expectedVersion: 1, request: "核对" });
+  assert.equal(second.version, 2);
+  assert.throws(() => ledger.revise({ op: "upsert", taskId, expectedVersion: 1 }), /版本冲突/);
+  ledger.revise({ op: "close", taskId, expectedVersion: 2 });
+  assert.equal(new Ledger(path, "root").closed(taskId), true);
+  assert.equal(new Ledger(path, "other").versions.length, 0);
+});
+
+async function setup(t: TestContext, items: SessionItem[] = []) {
+  const path = dir(t);
+  const messages: string[][] = [];
+  const snapshots = new Map<string, SessionItem[]>([["root", items]]);
+  const streams = new Map<string, (event: SessionEvent) => void>();
+  const commands: HostRequest["params"]["command"][] = [];
+  const host: Host = {
+    changed() {},
+    async wake(id, text) { messages.push([id, text]); },
+    read: (async (cmd: HostRequest["params"]["command"]) => {
+      commands.push(cmd);
+      const { sessionId } = cmd;
+      if (cmd.type === "GetSnapshot") return {
+        type: "Snapshot", sessionId, cursor: 1, entities: [], items: snapshots.get(sessionId) ?? [],
+      } satisfies Snapshot;
+      if (cmd.type === "GetDelegationTree") return {
+        type: "DelegationTree", rootSessionId: sessionId, rootDeviceId: "local", rootRuntimeId: "r",
+        delegations: [...root.queue.cards.values()].map(c => c.delegation),
+      };
+      return new Promise<unknown>(resolve => streams.set(sessionId, event => resolve({ type: "StreamData", event })));
+    }) as Host["read"],
+  };
+  const root = new Root(host, path, { sessionId: "root", projectRoot: path, autoApprove: false });
+  t.after(() => root.close());
+  await setImmediate();
+  async function emit(event: SessionEvent) {
+    const next = streams.get(event.sessionId);
+    assert.ok(next, "未订阅 " + event.sessionId);
+    streams.delete(event.sessionId);
+    next(event);
+    await setImmediate();
+  }
+  return { root, messages, snapshots, commands, emit, path };
+}
+
+test("迟到、分帧和重复回执归旧版本，下级同名委派不串账", async t => {
+  const a = card("a", "running"), b = card("b", "running");
+  const { root, emit, messages, path } = await setup(t, [a, b]);
+  await root.task({ op: "upsert", taskId: "t", title: "旧版", delegationIds: ["a"] });
+  await root.task({ op: "upsert", taskId: "t", title: "新版", expectedVersion: 1, delegationIds: ["b"] });
+  const nested = card("b", "completed", "child-a", "leaf");
+  nested.receipt = { turnId: "turn", revision: 1, status: "completed", text: "下级" };
+  await emit({ type: "ItemAdded", sessionId: "child-a", seq: 2, item: nested });
+  const late = card("a", "completed");
+  late.receipt = { turnId: "old", revision: 1, status: "completed", text: "", partial: true };
+  await emit({ type: "ItemUpdated", sessionId: "root", seq: 2, item: late });
+  await emit({ type: "ItemDelta", sessionId: "root", seq: 3, itemId: late.id, field: "result", delta: "旧版", endStatus: "completed" });
+  await emit({ type: "ItemUpdated", sessionId: "root", seq: 4, item: { ...late, receipt: {
+    turnId: "old", revision: 1, status: "completed", text: "旧版", deliveredToTurnId: "follow",
+  } } });
+  const versions = new Ledger(path, "root").versions;
+  assert.deepEqual(versions[0].receipts.map(r => r.text), ["下级", "旧版"]);
+  assert.equal(versions[0].receipts[1].deliveredToTurnId, "follow");
+  assert.deepEqual(versions[1].receipts, []);
+  assert.deepEqual(messages, []);
+  assert.deepEqual(JSON.parse(await root.task({ op: "list" })).versions, versions);
+});
+
+test("快照先到的回执在记账时补挂，任务结束移出待核对", async t => {
+  const item = card("a", "completed");
+  item.receipt = { turnId: "t", revision: 1, status: "completed", text: "完成" };
+  const { root } = await setup(t, [item]);
+  const saved = JSON.parse(await root.task({ op: "upsert", taskId: "x", title: "测试", delegationIds: ["a"] }));
+  assert.equal(saved.receipts[0].text, "完成");
+  await root.task({ op: "close", taskId: "x", expectedVersion: 1 });
+  assert.deepEqual(JSON.parse(await root.task({ op: "list" })).attention, []);
+});
+
+test("队列按等人、阻塞、等 agent、待核对排序，合并远端引用并展示额度错误", async t => {
+  const remote = card("remote", "awaiting_input");
+  Object.assign(remote.delegation, { deviceId: "other", targetPeerId: "peer" });
+  remote.pending = [{ deviceId: "other", sessionId: "remote", itemId: "q", turnId: "t", kind: "question", status: "pending" }];
+  const { root, commands, emit, messages } = await setup(t, [
+    card("done", "completed"), card("active", "running"), card("failed", "failed"),
+    card("input", "awaiting_input"), card("lost", "unknown"), remote,
+  ]);
+  await emit({ type: "TurnEnded", sessionId: "child-failed", seq: 2, status: "failed", turnId: "t",
+    error: { kind: "quota_exhausted", retryAt: 123 } });
+  await emit({ type: "ItemAdded", sessionId: "child-input", seq: 2, item: { type: "question", id: "q",
+    turnId: "t", parentItemId: "p", status: "pending", prompt: "确认？", options: [], multiSelect: false,
+    allowFreeText: true, secret: false } });
+  await emit({ type: "ItemAdded", sessionId: "child-input", seq: 3, item: { type: "approval", id: "a",
+    turnId: "t", parentItemId: "p", status: "pending", prompt: "操作", options: ["allowOnce"] } });
+  const { attention } = JSON.parse(await root.task({ op: "list" }));
+  assert.deepEqual(attention.map((i: { rank: number }) => i.rank), [0, 0, 0, 1, 1, 2, 3]);
+  assert.match(JSON.stringify(attention), /quota_exhausted.*123.*先询问用户/);
+  assert.ok(!commands.some(c => c.sessionId === "child-remote"));
+  assert.deepEqual(messages, []);
+});
+
+test("只提醒新的 unknown 和间接委派服务故障，快照重建不重复唤醒", async t => {
+  const { messages, emit, snapshots, commands } = await setup(t, [card("a", "running")]);
+  const lost = card("a", "unknown");
+  for (const seq of [2, 3]) await emit({ type: "ItemUpdated", sessionId: "root", seq, item: lost });
+  snapshots.set("root", [lost]);
+  await emit({ type: "SnapshotRequired", sessionId: "root", seq: 4 });
+  assert.equal(messages.length, 1);
+  assert.ok(commands.some(c => c.type === "Subscribe" && c.cursor === 3));
+  await emit({ type: "ItemAdded", sessionId: "child-a", seq: 2, item: card("nested", "running", "child-a") });
+  await emit({ type: "TurnEnded", sessionId: "child-nested", seq: 2, status: "failed", turnId: "t", error: { kind: "overloaded" } });
+  assert.deepEqual(messages.map(([id]) => id), ["root", "root"]);
+  assert.match(messages[1][1], /overloaded.*先问用户/);
+});

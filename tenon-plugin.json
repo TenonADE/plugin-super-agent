@@ -1,0 +1,73 @@
+{
+  "id": "super-agent",
+  "name": "Super agent",
+  "version": "0.1.0",
+  "api": 1,
+  "entry": "dist/main.mjs",
+  "restart": {
+    "max": 2,
+    "windowSec": 60
+  },
+  "contributes": {
+    "sessionMessages": true,
+    "session": {
+      "instructions": "授权内 delegate 派活，task 记账。派完结束本轮，不等子会话。回执唤醒后查账。额度耗尽或故障，换 provider 或 harness 先问用户。\n",
+      "tools": [
+        {
+          "name": "task",
+          "description": "upsert 建任务或修订，delegationIds 挂本版。修订和 close 须带 expectedVersion。list 查账和待办。",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "list",
+                  "upsert",
+                  "close"
+                ]
+              },
+              "taskId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "expectedVersion": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "request": {
+                "type": "string",
+                "minLength": 1
+              },
+              "delegationIds": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "required": [
+              "op"
+            ],
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "view": {
+      "title": "注意力队列"
+    },
+    "actions": [
+      {
+        "id": "refresh",
+        "title": "刷新注意力队列",
+        "fields": []
+      }
+    ]
+  }
+}
