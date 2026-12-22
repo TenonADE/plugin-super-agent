@@ -1,5 +1,5 @@
 import { applyItemDelta, type DelegationItem, type SessionEvent, type SessionItem } from "@tenonade/protocol";
-import type { SessionBound, PluginToolArguments } from "@tenonade/protocol/plugin-rpc";
+import type { ContextCollectResult, SessionBound, PluginToolArguments } from "@tenonade/protocol/plugin-rpc";
 import { Ledger, type TaskInput } from "./ledger.ts";
 import { Queue, providerError } from "./queue.ts";
 import type { Host } from "./rpc.ts";
@@ -124,6 +124,25 @@ export class Root {
       this.follow(item);
     }
     if (this.queue.event(event)) this.host.changed();
+  }
+
+  // 换上下文时带上未完成的任务，最近改过的在前。
+  async context(): Promise<ContextCollectResult> {
+    await this.refresh();
+    const { sessionId } = this.binding;
+    const recency = (taskId: string) => this.ledger.versions.findLastIndex(v => v.taskId === taskId);
+    const open = this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []).filter(task => !task.closed)
+      .sort((a, b) => recency(b.taskId) - recency(a.taskId));
+    const entries = open.map(({ taskId, version, title, delegations = [] }) => [
+      `${title} (taskId ${taskId}, version ${version})`,
+      ...delegations.map(({ delegationId, state, childSessionId, result }) => [
+        `delegation ${delegationId}: ${state ?? "unknown"}${childSessionId ? `, session ${childSessionId}` : ""}`,
+        ...(result ? [`${result.outcome ?? "reply"}: ${result.text}`] : []),
+        ...(result?.openIssues ?? []).map(issue => "open issue: " + issue),
+        ...(result?.decision ? ["user decision needed: " + result.decision] : []),
+      ].join("\n")),
+    ].join("\n"));
+    return { title: "Open tasks", entries, omitted: 0, more: "Read the rest with task list." };
   }
 
   async task(args: PluginToolArguments) {

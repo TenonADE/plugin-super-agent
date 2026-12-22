@@ -2,7 +2,7 @@ import { checkPluginRpcResult, type HostRequest, type HostSendMessage, type Plug
   type PluginRpcMessage, type PluginRpcResult } from "@tenonade/protocol/plugin-rpc";
 import type { DelegationTree, Snapshot, StreamData } from "@tenonade/protocol";
 
-type Command = HostRequest["params"]["command"];
+export type Command = Extract<HostRequest["params"]["command"], { sessionId: string }>;
 type Result<C extends Command> = C["type"] extends "Subscribe" ? StreamData :
   C["type"] extends "GetSnapshot" ? Snapshot : DelegationTree;
 

@@ -4,10 +4,9 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Delegation, DelegationItem, SessionEvent, SessionItem, Snapshot } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
-import type { HostRequest } from "@tenonade/protocol/plugin-rpc";
 import { Ledger } from "../src/ledger.ts";
 import { Root } from "../src/root.ts";
-import type { Host } from "../src/rpc.ts";
+import type { Command, Host } from "../src/rpc.ts";
 
 test("清单只注入协调说明和 task，按宿主算法估算", () => {
   const manifest = decodePluginManifest(JSON.parse(readFileSync("tenon-plugin.json", "utf8")));
@@ -58,11 +57,11 @@ async function setup(t: TestContext, items: SessionItem[] = []) {
   const messages: (string | undefined)[][] = [];
   const snapshots = new Map<string, SessionItem[]>([["root", items]]);
   const streams = new Map<string, (event: SessionEvent) => void>();
-  const commands: HostRequest["params"]["command"][] = [];
+  const commands: Command[] = [];
   const host: Host = {
     changed() {},
     async wake(...args) { messages.push(args); },
-    read: (async (cmd: HostRequest["params"]["command"]) => {
+    read: (async (cmd: Command) => {
       commands.push(cmd);
       const { sessionId } = cmd;
       if (cmd.type === "GetSnapshot") return {
@@ -223,4 +222,20 @@ test("创建高权限子会话要等人授权，各自的队列只列出本会�
   assert.equal(second.root.queue.rows("other", second.root.ledger).length, 0);
   pending.delegation.permissionRequest.decision = "allowOnce";
   assert.equal(root.queue.rows("root", root.ledger)[0].rank, 2);
+});
+
+test("换上下文时只带未完成的任务，最近改动在前，附委派状态和最新摘要", async t => {
+  const done = { ...card("d1", "completed"), receipt: { revision: 1, status: "completed", text: "full",
+    summary: { submitted: true, outcome: "partial", text: "half done", openIssues: ["no tests"], decision: "Ship it?" } } } as DelegationItem;
+  const { root } = await setup(t, [done, card("d2", "running")]);
+  assert.deepEqual((await root.context()).entries, []);
+  await root.task({ op: "upsert", taskId: "a", title: "First", delegationIds: ["d1", "d2"] });
+  await root.task({ op: "upsert", taskId: "closed", title: "Closed" });
+  await root.task({ op: "close", taskId: "closed", expectedVersion: 1 });
+  await root.task({ op: "upsert", taskId: "b", title: "Second" });
+  const { title, entries, omitted } = await root.context();
+  assert.deepEqual([title, omitted], ["Open tasks", 0]);
+  assert.equal(entries.length, 2);
+  assert.match(entries[0], /^Second \(taskId b, version 1\)$/);
+  assert.match(entries[1], /^First \(taskId a, version 1\)\ndelegation d1: completed, session child-d1\npartial: half done\nopen issue: no tests\nuser decision needed: Ship it\?\ndelegation d2: running/);
 });
