@@ -25,7 +25,7 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
+完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 310 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 
