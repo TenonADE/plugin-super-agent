@@ -44,8 +44,8 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
       await Promise.all([...roots.values()].map(refresh));
       const entries = [...roots.entries()];
       const items = entries.flatMap(([id, r]) => r.queue.rows(id, r.ledger, true))
-        .sort((a, b) => a.rank - b.rank).map(({ title, detail }) => ({ title, detail }));
-      return { items };
+        .sort((a, b) => a.rank - b.rank).map(({ title, detail }, index) => ({ id: String(index), title, detail }));
+      return { content: { type: "list", items, actions: ["refresh"], empty: { zh: "没有要处理的事项", en: "Nothing needs attention" } } };
     }
     case "action.invoke":
       if (request.params.actionId !== "refresh") throw new Error("Unknown action");

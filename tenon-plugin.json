@@ -1,6 +1,10 @@
 {
   "id": "super-agent",
   "name": "Super agent",
+  "description": {
+    "zh": "让一个任务持续管理多个项目：派活、跟进、核对结果。",
+    "en": "Let one task manage several projects: delegate work, follow up and review results."
+  },
   "version": "0.1.0",
   "api": 1,
   "entry": "dist/main.mjs",
@@ -60,13 +64,24 @@
         }
       ]
     },
-    "view": {
-      "title": "注意力队列"
-    },
+    "panels": [
+      {
+        "id": "queue",
+        "title": {
+          "zh": "注意力队列",
+          "en": "Attention queue"
+        },
+        "icon": "inbox",
+        "kind": "native"
+      }
+    ],
     "actions": [
       {
         "id": "refresh",
-        "title": "刷新注意力队列",
+        "title": {
+          "zh": "刷新注意力队列",
+          "en": "Refresh attention queue"
+        },
         "fields": []
       }
     ]

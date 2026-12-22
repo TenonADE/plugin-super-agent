@@ -1,12 +1,12 @@
 import type {
-  Delegation, DelegationItem, DelegationTree, PluginViewItem, QuestionItem, SessionEvent, SessionItem,
+  Delegation, DelegationItem, DelegationTree, QuestionItem, SessionEvent, SessionItem,
   Snapshot, TurnError,
 } from "@tenonade/protocol";
 import type { Ledger } from "./ledger.ts";
 
 const labels = ["等人", "阻塞或 unknown", "等 agent", "待核对"];
 const waits = ["Waiting for user", "Blocked or unknown", "Waiting for agent", "Needs review"];
-interface Row extends PluginViewItem { rank: number }
+interface Row { rank: number; title: string; detail: string }
 
 export function providerError(error: TurnError) {
   return error.kind !== "plugin" && error.kind !== "other";
