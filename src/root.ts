@@ -1,4 +1,4 @@
-import { applyItemDelta, type SessionEvent, type SessionItem } from "@tenonade/protocol";
+import { applyItemDelta, type DelegationItem, type SessionEvent, type SessionItem } from "@tenonade/protocol";
 import type { SessionBound, PluginToolArguments } from "@tenonade/protocol/plugin-rpc";
 import { Ledger, type TaskInput } from "./ledger.ts";
 import { Queue, providerError } from "./queue.ts";
@@ -11,6 +11,7 @@ export class Root {
   readonly queue = new Queue();
   readonly stop = new AbortController();
   readonly watching = new Set<string>();
+  private readonly unknown = new Map<string, NodeJS.Timeout>();
 
   constructor(host: Host, dataDir: string, binding: Pick<SessionBound["params"], "sessionId">) {
     this.host = host;
@@ -21,6 +22,7 @@ export class Root {
 
   close() {
     this.stop.abort();
+    for (const timer of this.unknown.values()) clearTimeout(timer);
   }
 
   async refresh() {
@@ -53,7 +55,11 @@ export class Root {
       while (!signal.aborted) {
         const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal);
         this.queue.snapshot(snap);
-        for (const item of snap.items) this.follow(item);
+        for (const item of snap.items) {
+          this.follow(item);
+          // 内核按 revision 去重，重启或重新绑定后可以放心补提醒。下级委派没有这层去重，只在变化时提醒。
+          if (item.type === "delegation" && sessionId === this.binding.sessionId) this.checkUnknown(item);
+        }
         this.host.changed();
         let cursor = snap.cursor;
         while (!signal.aborted) {
@@ -71,9 +77,20 @@ export class Root {
     }
   }
 
-  private remind(reason: string) {
+  // 断线后多半很快恢复，并由内核照常交回执。等一段时间仍无消息才提醒，避免先后唤醒两次。
+  private checkUnknown({ id, notification, delegation: d }: DelegationItem) {
+    if (d.state !== "unknown") {
+      clearTimeout(this.unknown.get(id));
+      this.unknown.delete(id);
+    } else if (notification !== "none" && !this.unknown.has(id)) {
+      this.unknown.set(id, setTimeout(() => this.remind("A delegation is still in the unknown state",
+        d.parentSessionId === this.binding.sessionId ? d.id : undefined), 60_000));
+    }
+  }
+
+  private remind(reason: string, unknownDelegationId?: string) {
     const { sessionId } = this.binding;
-    void this.host.wake(sessionId, reason + ". Check the ledger with task list. Ask the user before retrying or switching provider or harness.")
+    void this.host.wake(sessionId, reason + ". Check the ledger with task list. Ask the user before retrying or switching provider or harness.", unknownDelegationId)
       .catch((error: Error) => {
         if (this.stop.signal.aborted) return;
         this.queue.unavailable.set(sessionId, error.message);
@@ -103,8 +120,7 @@ export class Root {
     if (event.type === "ItemAdded" || event.type === "ItemUpdated") {
       if (!["delegation", "subagent", "question"].includes(event.item.type)) return;
       const item = event.item;
-      if (item.type === "delegation" && item.notification !== "none" && item.delegation.state === "unknown" &&
-          this.queue.cards.get(item.id)?.delegation.state !== "unknown") this.remind("A delegation entered the unknown state");
+      if (item.type === "delegation") this.checkUnknown(item);
       this.follow(item);
     }
     if (this.queue.event(event)) this.host.changed();
@@ -114,9 +130,12 @@ export class Root {
     const input = args as unknown as TaskInput;
     if (input.op === "list") {
       await this.refresh();
+      const { taskId } = input;
+      if (taskId) return JSON.stringify({ versions: this.ledger.versions.filter(v => v.taskId === taskId) });
+      const { sessionId } = this.binding;
       return JSON.stringify({
-        versions: this.ledger.versions.filter(v => !input.taskId || v.taskId === input.taskId),
-        delegations: this.queue.tree?.delegations, attention: this.queue.rows(this.binding.sessionId, this.ledger).sort((a, b) => a.rank - b.rank),
+        tasks: this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []),
+        attention: this.queue.rows(sessionId, this.ledger).sort((a, b) => a.rank - b.rank),
       });
     }
     const version = this.ledger.revise(input);

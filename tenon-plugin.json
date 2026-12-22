@@ -16,7 +16,7 @@
       "tools": [
         {
           "name": "task",
-          "description": "Link delegationIds on upsert. Pass expectedVersion to revise or close.",
+          "description": "Link delegationIds on upsert. Pass expectedVersion to revise or close. List shows latest results. Add taskId for history.",
           "inputSchema": {
             "type": "object",
             "properties": {

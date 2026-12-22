@@ -8,7 +8,7 @@ type Result<C extends Command> = C["type"] extends "Subscribe" ? StreamData :
 
 export interface Host {
   read<C extends Command>(command: C, signal?: AbortSignal): Promise<Result<C>>;
-  wake(sessionId: string, text: string): Promise<unknown>;
+  wake(sessionId: string, text: string, unknownDelegationId?: string): Promise<unknown>;
   changed(): void;
 }
 
@@ -57,8 +57,8 @@ export const host: Host = {
   read<C extends Command>(command: C, signal?: AbortSignal) {
     return call({ jsonrpc: "2.0", method: "host.request", id: ++nextId, params: { command } }, signal) as Promise<Result<C>>;
   },
-  wake(sessionId, text) {
-    return call({ jsonrpc: "2.0", method: "host.sendMessage", id: ++nextId, params: { sessionId, text } });
+  wake(sessionId, text, unknownDelegationId) {
+    return call({ jsonrpc: "2.0", method: "host.sendMessage", id: ++nextId, params: { sessionId, text, ...(unknownDelegationId && { unknownDelegationId }) } });
   },
   changed() {
     send({ jsonrpc: "2.0", method: "view.changed", params: {} });

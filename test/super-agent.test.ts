@@ -18,7 +18,7 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
   assert.equal(estimate(instructions!), 310);
-  assert.equal(estimate(JSON.stringify(tools![0])), 125);
+  assert.equal(estimate(JSON.stringify(tools![0])), 137);
 });
 
 function dir(t: TestContext) {
@@ -55,13 +55,13 @@ test("修订和结束都要核对版本，历史委派不可改挂，重启后�
 
 async function setup(t: TestContext, items: SessionItem[] = []) {
   const path = dir(t);
-  const messages: string[][] = [];
+  const messages: (string | undefined)[][] = [];
   const snapshots = new Map<string, SessionItem[]>([["root", items]]);
   const streams = new Map<string, (event: SessionEvent) => void>();
   const commands: HostRequest["params"]["command"][] = [];
   const host: Host = {
     changed() {},
-    async wake(id, text) { messages.push([id, text]); },
+    async wake(...args) { messages.push(args); },
     read: (async (cmd: HostRequest["params"]["command"]) => {
       commands.push(cmd);
       const { sessionId } = cmd;
@@ -104,11 +104,15 @@ test("迟到、分帧和重复回执归旧版本，下级同名委派不串账",
     turnId: "old", revision: 1, status: "completed", text: "旧版", deliveredToTurnId: "follow",
   } } });
   const versions = new Ledger(path, "root").versions;
-  assert.deepEqual(versions[0].receipts.map(r => r.text), ["下级", "旧版"]);
+  assert.deepEqual(versions[0].receipts.map(r => r.summary.text), ["下级", "旧版"]);
   assert.equal(versions[0].receipts[1].deliveredToTurnId, "follow");
   assert.deepEqual(versions[1].receipts, []);
   assert.deepEqual(messages, []);
-  assert.deepEqual(JSON.parse(await root.task({ op: "list" })).versions, versions);
+  assert.deepEqual(JSON.parse(await root.task({ op: "list", taskId: "t" })).versions, versions);
+  assert.deepEqual(JSON.parse(await root.task({ op: "list" })).tasks, [{ taskId: "t", version: 2, title: "新版", delegations: [
+    { delegationId: "a", state: "completed", childSessionId: "child-a", revision: 1, result: { submitted: false, text: "旧版" } },
+    { delegationId: "b", state: "running", childSessionId: "child-b" },
+  ] }]);
 });
 
 test("快照先到的回执在记账时补挂，任务结束移出待核对", async t => {
@@ -116,9 +120,31 @@ test("快照先到的回执在记账时补挂，任务结束移出待核对", as
   item.receipt = { turnId: "t", revision: 1, status: "completed", text: "完成" };
   const { root } = await setup(t, [item]);
   const saved = JSON.parse(await root.task({ op: "upsert", taskId: "x", title: "测试", delegationIds: ["a"] }));
-  assert.equal(saved.receipts[0].text, "完成");
+  assert.equal(saved.receipts[0].summary.text, "完成");
   await root.task({ op: "close", taskId: "x", expectedVersion: 1 });
-  assert.deepEqual(JSON.parse(await root.task({ op: "list" })).attention, []);
+  assert.deepEqual(JSON.parse(await root.task({ op: "list" })), {
+    tasks: [{ taskId: "x", version: 2, title: "测试", closed: true }], attention: [] });
+});
+
+test("列表只带最新摘要，账本不存回复全文，历史按任务另取", async t => {
+  const { root, emit, path } = await setup(t, [card("a", "running")]);
+  await root.task({ op: "upsert", taskId: "x", title: "测试", request: "要求原文", delegationIds: ["a"] });
+  for (const revision of [1, 2]) {
+    const item = card("a", "completed");
+    item.receipt = { turnId: "t" + revision, revision, status: "completed", text: "全文".repeat(50_000),
+      ...(revision === 2 && { summary: { submitted: true, outcome: "partial", text: "第二次", openIssues: ["缺测试"], decision: "是否继续" } }) };
+    await emit({ type: "ItemUpdated", sessionId: "root", seq: revision + 1, item });
+  }
+  const text = await root.task({ op: "list" });
+  assert.ok(text.length < 1000);
+  assert.doesNotMatch(text, /要求原文/);
+  assert.deepEqual(JSON.parse(text).tasks[0].delegations, [{ delegationId: "a", state: "completed", childSessionId: "child-a", revision: 2,
+    result: { submitted: true, outcome: "partial", text: "第二次", openIssues: ["缺测试"], decision: "是否继续" } }]);
+  const [version] = JSON.parse(await root.task({ op: "list", taskId: "x" })).versions;
+  assert.equal(version.request, "要求原文");
+  assert.deepEqual(version.receipts.map((r: { revision: number }) => r.revision), [1, 2]);
+  assert.equal(version.receipts[0].summary.text.length, 1200);
+  assert.ok(readFileSync(new Ledger(path, "root").file, "utf8").length < 5000);
 });
 
 test("队列按等人、阻塞、等 agent、待核对排序，合并远端引用并展示额度错误", async t => {
@@ -141,19 +167,35 @@ test("队列按等人、阻塞、等 agent、待核对排序，合并远端引�
   assert.deepEqual(messages, []);
 });
 
-test("只提醒新的 unknown 和间接委派服务故障，快照重建不重复唤醒", async t => {
+test("只提醒持续 unknown 的委派和间接委派服务故障，快照重建不重复唤醒", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { messages, emit, snapshots, commands } = await setup(t, [card("a", "running")]);
   const lost = card("a", "unknown");
   for (const seq of [2, 3]) await emit({ type: "ItemUpdated", sessionId: "root", seq, item: lost });
   snapshots.set("root", [lost]);
   await emit({ type: "SnapshotRequired", sessionId: "root", seq: 4 });
-  assert.equal(messages.length, 1);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(messages.map(([, , id]) => id), ["a"]);
   assert.ok(commands.some(c => c.type === "Subscribe" && c.cursor === 3));
   await emit({ type: "ItemAdded", sessionId: "child-a", seq: 2, item: card("nested", "running", "child-a") });
   await emit({ type: "TurnEnded", sessionId: "child-nested", seq: 2, status: "failed", turnId: "t", error: { kind: "overloaded" } });
   assert.deepEqual(messages.map(([id]) => id), ["root", "root"]);
   assert.doesNotMatch(JSON.stringify(messages), /\p{Script=Han}/u);
-  assert.match(messages[1][1], /overloaded.*Ask the user/);
+  assert.match(messages[1][1]!, /overloaded.*Ask the user/);
+});
+
+test("宽限期内恢复联系就不提醒，重启后仍 unknown 的直属委派补提醒", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const recovered = await setup(t, [card("a", "running")]);
+  await recovered.emit({ type: "ItemUpdated", sessionId: "root", seq: 2, item: card("a", "unknown") });
+  t.mock.timers.tick(59_000);
+  await recovered.emit({ type: "ItemUpdated", sessionId: "root", seq: 3, item: card("a", "completed") });
+  const quiet = card("quiet", "unknown");
+  quiet.notification = "none";
+  const restarted = await setup(t, [card("a", "unknown"), quiet]);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(recovered.messages, []);
+  assert.deepEqual(restarted.messages.map(([, , id]) => id), ["a"]);
 });
 
 test("模型可见的待办使用英文，保留用户任务原文", async t => {
@@ -165,7 +207,8 @@ test("模型可见的待办使用英文，保留用户任务原文", async t => 
   assert.doesNotMatch(before, /\p{Script=Han}/u);
   const request = "  用户原文\n请核对结果。\n";
   await root.task({ op: "upsert", title: "测试", request, delegationIds: ["a"] });
-  assert.equal(JSON.parse(await root.task({ op: "list" })).versions[0].request, request);
+  const { tasks: [{ taskId }] } = JSON.parse(await root.task({ op: "list" }));
+  assert.equal(JSON.parse(await root.task({ op: "list", taskId })).versions[0].request, request);
 });
 
 test("创建高权限子会话要等人授权，各自的队列只列出本会话的任务", async t => {

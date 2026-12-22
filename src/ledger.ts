@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Delegation, DelegationReceipt } from "@tenonade/protocol";
+import { receiptSummary, type Delegation, type DelegationReceipt, type ResultSummary } from "@tenonade/protocol";
 
 export interface TaskInput {
   op: "upsert" | "close" | "list";
@@ -12,6 +12,13 @@ export interface TaskInput {
   delegationIds?: string[];
 }
 
+// 只记摘要。全文留在子会话，按委派 ID 另取。
+interface Receipt extends Omit<DelegationReceipt, "text" | "summary"> {
+  delegationId: string;
+  parentSessionId: string;
+  summary: ResultSummary;
+}
+
 interface Version {
   taskId: string;
   version: number;
@@ -19,7 +26,7 @@ interface Version {
   request?: string;
   closed: boolean;
   delegationIds: string[];
-  receipts: (DelegationReceipt & { delegationId: string; parentSessionId: string })[];
+  receipts: Receipt[];
 }
 
 export class Ledger {
@@ -68,12 +75,29 @@ export class Ledger {
     return this.versions.some(v => v.taskId === taskId && v.closed);
   }
 
+  // 每个任务取最新版本，附各版直属委派的当前状态和最近一次摘要。
+  overview(root: string, delegations: Delegation[]) {
+    const latest = new Map(this.versions.map(v => [v.taskId, v]));
+    return [...latest.values()].map(({ taskId, version, title, closed }) => {
+      if (closed) return { taskId, version, title, closed };
+      const versions = this.versions.filter(v => v.taskId === taskId);
+      const receipts = versions.flatMap(v => v.receipts).filter(r => r.parentSessionId === root);
+      return { taskId, version, title, delegations: versions.flatMap(v => v.delegationIds).map(delegationId => {
+        const edge = delegations.find(d => d.parentSessionId === root && d.id === delegationId);
+        const last = receipts.filter(r => r.delegationId === delegationId).sort((a, b) => b.revision - a.revision)[0];
+        return { delegationId, state: edge?.state, childSessionId: edge?.childSessionId,
+          ...(last && { revision: last.revision, result: last.summary }) };
+      }) };
+    });
+  }
+
   receive(branch: string, { id: delegationId, parentSessionId }: Delegation, receipt: DelegationReceipt) {
     const owner = this.owner(branch);
     if (!owner) return;
     const index = owner.receipts.findIndex(r => r.parentSessionId === parentSessionId &&
       r.delegationId === delegationId && r.revision === receipt.revision);
-    const entry = { delegationId, parentSessionId, ...receipt };
+    const { text: _text, ...fields } = receipt;
+    const entry = { delegationId, parentSessionId, ...fields, summary: receiptSummary(receipt) };
     if (index < 0) owner.receipts.push(entry);
     else if (receipt.deliveredToTurnId && !owner.receipts[index].deliveredToTurnId) owner.receipts[index] = entry;
     else return;
