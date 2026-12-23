@@ -307,13 +307,33 @@ test("任务面板列出各种等用户的事，点开到能处理的会话，�
   const view = board(root);
   const needs = view.items.filter(item => item.group === "needs");
   assert.deepEqual(needs.map(item => item.link), [
-    { type: "session", sessionId: "root", peerId: undefined }, { type: "session", sessionId: "root", peerId: undefined },
-    { type: "session", sessionId: "child-local", peerId: undefined }, { type: "session", sessionId: "child-remote", peerId: "peer" },
+    { type: "session", sessionId: "root", peerId: undefined, itemId: asking.id }, { type: "session", sessionId: "root", peerId: undefined, itemId: "own" },
+    { type: "session", sessionId: "child-local", peerId: undefined, itemId: "ap" }, { type: "session", sessionId: "child-remote", peerId: "peer", itemId: "q" },
   ]);
   assert.equal(view.badge, "4");
   assert.deepEqual(Object.fromEntries(section(root, "tasks").map(row => [row[0], row[1]])), { ask: "等你", remote: "等你", local: "等你", lost: "出错" });
   // 内部说法不出现在显示的文字里。
   for (const { title, detail, status } of view.items) assert.doesNotMatch(JSON.stringify([title, detail, status]), /child-|root|awaiting_input|unknown|\bpi\b/);
+});
+
+test("失联后缓存的审批和提问不算待办，重连后按当前状态计数", async t => {
+  const remote = card("remote", "awaiting_input");
+  Object.assign(remote.delegation, { deviceId: "other", targetPeerId: "peer" });
+  remote.pending = (["approval", "question"] as const).map(kind => ({
+    deviceId: "other", sessionId: "child-remote", itemId: kind, turnId: "t", kind, status: "pending",
+  }));
+  const { root } = await setup(t, [remote]);
+  await root.refresh();
+  assert.equal(board(root).badge, "2");
+  root.queue.tree!.incompleteDevices = ["other"];
+  assert.equal(board(root).badge, undefined);
+  assert.match(String(section(root, "tasks")[0][2]), /连不上.*重连后再核实/);
+  delete root.queue.tree!.incompleteDevices;
+  remote.delegation.state = "unknown";
+  assert.deepEqual(section(root, "needs"), []);
+  remote.delegation.state = "awaiting_input";
+  remote.pending.pop();
+  assert.equal(board(root).badge, "1");
 });
 
 test("总管留给用户的决定在下一次修订后消失，结束的任务收到最后，返工只列新派出的", async t => {

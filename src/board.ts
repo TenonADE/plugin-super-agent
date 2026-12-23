@@ -40,7 +40,8 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
   const byChild = (sessionId: string) => delegations.find(d => d.childSessionId === sessionId);
   // 跨机委派的下级都在同一台目标机上。
   const peerOf = (d: Delegation | undefined): string | undefined => d && (d.targetPeerId ?? peerOf(byChild(d.parentSessionId)));
-  const session = (sessionId: string, peerId?: string) => ({ link: { type: "session" as const, sessionId, peerId } });
+  const session = (sessionId: string, peerId?: string, itemId?: string) => ({ link: { type: "session" as const, sessionId, peerId, itemId } });
+  const unreachable = (d: Delegation) => d.state === "unknown" || !!queue.tree?.incompleteDevices?.includes(d.deviceId);
   const place = (d: Delegation) => ({
     place: { peerId: peerOf(d), sessionId: d.childSessionId, projectId: d.projectId, runtimeId: d.runtimeId },
   });
@@ -57,7 +58,7 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
     need(d, {
       id: `permission/${d.parentSessionId}/${d.id}`,
       title: { zh: `是否允许使用“${to.zh}”权限？派出它的任务是“${from.zh}”`, en: `Allow “${to.en}” permission? The task that started it has “${from.en}”` },
-      ...session(d.parentSessionId, peerOf(byChild(d.parentSessionId))),
+      ...session(d.parentSessionId, peerOf(byChild(d.parentSessionId)), queue.card(d)?.id),
     });
   }
   for (const [sessionId, dialogs] of queue.dialogs) {
@@ -65,17 +66,18 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
       if (item.type === "approval" && item.reviewingSession) continue;
       const prompt = line(item.prompt);
       need(byChild(sessionId), {
-        id: `${sessionId}/${item.id}`, updatedAt: item.startedAt, ...session(sessionId),
+        id: `${sessionId}/${item.id}`, updatedAt: item.startedAt, ...session(sessionId, undefined, item.id),
         title: item.type === "question" ? prompt || pendingText("question") : { zh: "是否批准：" + prompt, en: "Approve: " + prompt },
       });
     }
   }
   for (const { delegation: d, pending = [] } of queue.cards.values()) {
+    if (unreachable(d)) continue;
     for (const ref of pending) {
       if (queue.dialogs.get(ref.sessionId)?.has(ref.itemId)) continue;
       const prompt = ref.approval && line(ref.approval.prompt);
       need(d, {
-        id: `${ref.sessionId}/${ref.itemId}`, ...session(ref.sessionId, peerOf(d)),
+        id: `${ref.sessionId}/${ref.itemId}`, ...session(ref.sessionId, peerOf(d), ref.itemId),
         title: prompt ? { zh: "是否批准：" + prompt, en: "Approve: " + prompt } : pendingText(ref.kind),
       });
     }
@@ -98,14 +100,15 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
   const row = (d: Delegation, title: LocalizedText, version?: { closed: boolean; at: number; decision?: string }) => {
     const card = queue.card(d);
     const receipt = card?.receipt;
+    const offline = unreachable(d) && !["completed", "reported", "cancelled", "failed"].includes(d.state);
     const state = d.state === "cancelled" ? "cancelled" : version?.closed ? "done"
       : waiting.has(d.id) || version?.decision ? "you"
-        : d.state === "failed" || d.state === "unknown" ? "error"
+        : d.state === "failed" || offline ? "error"
           : d.state === "completed" || d.state === "reported" ? version ? "agent" : "done"
             : d.state === "awaiting_input" ? "agent" : "running";
     const quota = d.childSessionId && queue.failures.get(d.childSessionId)?.kind === "quota_exhausted";
     const detail = state !== "error" ? receipt?.summary && line(receipt.summary.text)
-      : d.state === "unknown" ? { zh: "暂时联系不上，恢复后会自动更新", en: "Can't reach it right now. This updates once it is back" }
+      : offline ? { zh: "连不上这台电脑，重连后再核实是否需要你处理", en: "Can't reach this computer. Reconnect to check whether anything needs you." }
         : quota ? { zh: "额度用完了", en: "Usage limit reached" } : receipt?.reason ?? card?.reason;
     tasks.push({
       id: "delegation/" + d.id, title, detail: detail || undefined, ...status[state], ...place(d),
