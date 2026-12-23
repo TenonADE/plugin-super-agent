@@ -1,6 +1,6 @@
 # Super agent 插件
 
-先读 Tenon 根仓的 AGENTS.md 和 docs/decisions.md。清单位于 tenon-plugin.json，src/ 下是 stdio RPC、会话订阅、账本和队列，test/ 下是单测。协议类型从 @tenonade/protocol 引用。
+先读 Tenon 根仓的 AGENTS.md 和 docs/decisions.md。清单位于 tenon-plugin.json，src/ 下是 stdio RPC、会话订阅、账本、队列和任务面板，test/ 下是单测。协议类型从 @tenonade/protocol 引用。
 
 模型可见的说明、工具、提醒和错误模板一律用英文。用户原文原样保留。审批由内核负责。
 

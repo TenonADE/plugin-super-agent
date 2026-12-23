@@ -1,0 +1,147 @@
+// 任务面板：一位总管的“等你决定”和“任务清单”。只填 ID，电脑、项目和助手的名称由客户端显示。
+import { clipText, type Delegation, type DelegationPermissionMode } from "@tenonade/protocol";
+import type { LocalizedText, PluginListView, PluginViewItem } from "@tenonade/protocol/plugin-rpc";
+import type { Root } from "./root.ts";
+
+const FINISHED_LIMIT = 50;
+
+const status = {
+  you: { status: { zh: "等你", en: "Needs you" }, tone: "waiting" },
+  agent: { status: { zh: "等总管", en: "With Super Agent" } },
+  running: { status: { zh: "进行中", en: "In progress" }, tone: "running" },
+  error: { status: { zh: "出错", en: "Error" }, tone: "error" },
+  done: { status: { zh: "完成", en: "Done" }, tone: "success" },
+  cancelled: { status: { zh: "已取消", en: "Cancelled" } },
+} satisfies Record<string, Pick<PluginViewItem, "status" | "tone">>;
+
+const modes: Record<DelegationPermissionMode, { zh: string; en: string }> = {
+  "approval-required": { zh: "需要审批", en: "Approval required" },
+  "auto-accept-edits": { zh: "自动接受编辑", en: "Auto-accept edits" },
+  auto: { zh: "自动", en: "Auto" },
+  "full-access": { zh: "完全访问", en: "Full access" },
+  "runtime-default": { zh: "助手默认", en: "Assistant default" },
+};
+
+const pendingText = (kind: string): LocalizedText => kind === "approval" ? { zh: "有一项操作等你批准", en: "An action needs your approval" }
+  : kind === "question" ? { zh: "有一个问题等你回答", en: "A question needs your answer" }
+    : { zh: "任务停下来了，需要你处理", en: "The task stopped and needs you" };
+
+const line = (text: string) => clipText(text.trim().split("\n", 1)[0].replaceAll("`", ""), 200);
+
+export function board({ binding: { sessionId: root }, queue, ledger }: Root): PluginListView {
+  const delegations = queue.delegations();
+  const latest = ledger.latest();
+  const needs: PluginViewItem[] = [];
+  // 有事等用户的直属委派，包括它的下级在等。
+  const waiting = new Set<string>();
+
+  const name = (d: Delegation) => line(queue.card(d)?.task ?? "") || undefined;
+  const label = (d: Delegation) => ledger.owner(queue.branch(root, d) ?? "")?.title ?? name(d);
+  const byChild = (sessionId: string) => delegations.find(d => d.childSessionId === sessionId);
+  // 跨机委派的下级都在同一台目标机上。
+  const peerOf = (d: Delegation | undefined): string | undefined => d && (d.targetPeerId ?? peerOf(byChild(d.parentSessionId)));
+  const session = (sessionId: string, peerId?: string) => ({ link: { type: "session" as const, sessionId, peerId } });
+  const place = (d: Delegation) => ({
+    place: { peerId: peerOf(d), sessionId: d.childSessionId, projectId: d.projectId, runtimeId: d.runtimeId },
+  });
+  const need = (d: Delegation | undefined, item: Omit<PluginViewItem, "group" | "tone">) => {
+    const branch = d && queue.branch(root, d);
+    if (branch) waiting.add(branch);
+    needs.push({ detail: d && label(d), ...(d && place(d)), ...item, group: "needs", tone: "waiting" });
+  };
+
+  for (const d of delegations) {
+    const ask = d.permissionRequest;
+    if (d.state !== "queued" || !ask || ask.decision) continue;
+    const from = modes[ask.parentMode], to = modes[ask.requestedMode];
+    need(d, {
+      id: `permission/${d.parentSessionId}/${d.id}`,
+      title: { zh: `是否允许使用“${to.zh}”权限？派出它的任务是“${from.zh}”`, en: `Allow “${to.en}” permission? The task that started it has “${from.en}”` },
+      ...session(d.parentSessionId, peerOf(byChild(d.parentSessionId))),
+    });
+  }
+  for (const [sessionId, dialogs] of queue.dialogs) {
+    for (const item of dialogs.values()) {
+      if (item.type === "approval" && item.reviewingSession) continue;
+      const prompt = line(item.prompt);
+      need(byChild(sessionId), {
+        id: `${sessionId}/${item.id}`, updatedAt: item.startedAt, ...session(sessionId),
+        title: item.type === "question" ? prompt || pendingText("question") : { zh: "是否批准：" + prompt, en: "Approve: " + prompt },
+      });
+    }
+  }
+  for (const { delegation: d, pending = [] } of queue.cards.values()) {
+    for (const ref of pending) {
+      if (queue.dialogs.get(ref.sessionId)?.has(ref.itemId)) continue;
+      const prompt = ref.approval && line(ref.approval.prompt);
+      need(d, {
+        id: `${ref.sessionId}/${ref.itemId}`, ...session(ref.sessionId, peerOf(d)),
+        title: prompt ? { zh: "是否批准：" + prompt, en: "Approve: " + prompt } : pendingText(ref.kind),
+      });
+    }
+  }
+
+  const direct = delegations.filter(d => d.parentSessionId === root);
+  for (const d of direct) {
+    const card = queue.card(d);
+    const decision = card?.receipt?.summary?.decision;
+    if (!decision || !["reported", "completed"].includes(d.state)) continue;
+    // 结果交回后总管又改过或结束了任务，说明已经处理。
+    const owner = ledger.owner(d.id);
+    const now = owner && latest.get(owner.taskId)!;
+    if (now && now !== owner && (now.closed || now.at > (card.endedAt ?? 0))) continue;
+    // 用户在总管对话里答复。
+    need(d, { id: "decision/" + d.id, title: decision, updatedAt: card.endedAt, ...session(root) });
+  }
+
+  const tasks: PluginViewItem[] = [];
+  const row = (d: Delegation, title: LocalizedText, version?: { closed: boolean; at: number; decision?: string }) => {
+    const card = queue.card(d);
+    const receipt = card?.receipt;
+    const state = d.state === "cancelled" ? "cancelled" : version?.closed ? "done"
+      : waiting.has(d.id) || version?.decision ? "you"
+        : d.state === "failed" || d.state === "unknown" ? "error"
+          : d.state === "completed" || d.state === "reported" ? version ? "agent" : "done"
+            : d.state === "awaiting_input" ? "agent" : "running";
+    const quota = d.childSessionId && queue.failures.get(d.childSessionId)?.kind === "quota_exhausted";
+    const detail = state !== "error" ? receipt?.summary && line(receipt.summary.text)
+      : d.state === "unknown" ? { zh: "暂时联系不上，恢复后会自动更新", en: "Can't reach it right now. This updates once it is back" }
+        : quota ? { zh: "额度用完了", en: "Usage limit reached" } : receipt?.reason ?? card?.reason;
+    tasks.push({
+      id: "delegation/" + d.id, title, detail: detail || undefined, ...status[state], ...place(d),
+      group: state === "done" || state === "cancelled" ? "finished" : "tasks",
+      updatedAt: Math.max(version?.at ?? 0, card?.startedAt ?? 0, card?.endedAt ?? 0) || undefined,
+      ...(d.childSessionId ? session(d.childSessionId, d.targetPeerId) : session(root)),
+    });
+  };
+  for (const version of latest.values()) {
+    const { taskId, title, closed, decision, at } = version;
+    if (decision && !closed) {
+      needs.push({ id: "task/" + taskId, title: decision, detail: title, updatedAt: at, group: "needs", tone: "waiting", ...session(root) });
+    }
+    // 返工后只看新派出的，旧的还在进行时才保留。
+    const versions = ledger.versions.filter(v => v.taskId === taskId);
+    const current = versions.findLast(v => v.delegationIds.length)?.delegationIds;
+    const shown = direct.filter(d => current?.includes(d.id) || (versions.some(v => v.delegationIds.includes(d.id)) &&
+      (waiting.has(d.id) || ["queued", "accepted", "running", "awaiting_input"].includes(d.state))));
+    for (const d of shown) row(d, shown.length > 1 ? [title, name(d)].filter(Boolean).join(" · ") : title, version);
+    if (!shown.length) {
+      tasks.push({ id: "task/" + taskId, title, ...status[closed ? "done" : decision ? "you" : "agent"],
+        group: closed ? "finished" : "tasks", updatedAt: at, ...session(root) });
+    }
+  }
+  for (const d of direct) if (!ledger.owner(d.id)) row(d, name(d) ?? { zh: "未命名任务", en: "Untitled task" });
+
+  tasks.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+  const finished = tasks.filter(item => item.group === "finished").slice(0, FINISHED_LIMIT);
+  return {
+    type: "list",
+    groups: [
+      { id: "needs", title: { zh: "等你决定", en: "Needs your decision" }, empty: { zh: "没有需要你决定的事", en: "Nothing needs your decision" } },
+      { id: "tasks", title: { zh: "任务清单", en: "Tasks" }, empty: { zh: "没有正在进行的任务", en: "No tasks in progress" } },
+      { id: "finished", title: { zh: "已结束", en: "Finished" }, collapsed: true },
+    ],
+    items: [...needs, ...tasks.filter(item => item.group === "tasks"), ...finished],
+    badge: needs.length ? String(needs.length) : undefined,
+  };
+}

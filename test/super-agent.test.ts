@@ -4,6 +4,7 @@ import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { Delegation, DelegationItem, SessionEvent, SessionItem, Snapshot } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
+import { board } from "../src/board.ts";
 import { Ledger } from "../src/ledger.ts";
 import { Root } from "../src/root.ts";
 import type { Command, Host } from "../src/rpc.ts";
@@ -13,11 +14,13 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   const { instructions, tools } = manifest.contributes.session!;
   assert.deepEqual(tools!.map(t => t.name), ["task"]);
   assert.equal(manifest.contributes.coordinator, true);
+  assert.deepEqual(manifest.contributes.panels!.map(p => [p.id, p.requires]), [["board", "session"]]);
+  assert.equal(manifest.contributes.actions, undefined);
   assert.equal(manifest.contributes.sessionMessages, true);
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
   assert.equal(estimate(instructions!), 344);
-  assert.equal(estimate(JSON.stringify(tools![0])), 137);
+  assert.equal(estimate(JSON.stringify(tools![0])), 170);
 });
 
 function dir(t: TestContext) {
@@ -52,14 +55,15 @@ test("修订和结束都要核对版本，历史委派不可改挂，重启后�
   assert.equal(new Ledger(path, "other").versions.length, 0);
 });
 
-async function setup(t: TestContext, items: SessionItem[] = []) {
-  const path = dir(t);
+async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), id = "root") {
   const messages: (string | undefined)[][] = [];
-  const snapshots = new Map<string, SessionItem[]>([["root", items]]);
+  const snapshots = new Map<string, SessionItem[]>([[id, items]]);
   const streams = new Map<string, (event: SessionEvent) => void>();
+  const failures = new Map<string, (error: Error) => void>();
   const commands: Command[] = [];
+  const changed: string[] = [];
   const host: Host = {
-    changed() {},
+    changed(sessionId) { changed.push(sessionId); },
     async wake(...args) { messages.push(args); },
     read: (async (cmd: Command) => {
       commands.push(cmd);
@@ -71,10 +75,13 @@ async function setup(t: TestContext, items: SessionItem[] = []) {
         type: "DelegationTree", rootSessionId: sessionId, rootDeviceId: "local", rootRuntimeId: "r",
         delegations: [...root.queue.cards.values()].map(c => c.delegation),
       };
-      return new Promise<unknown>(resolve => streams.set(sessionId, event => resolve({ type: "StreamData", event })));
+      return new Promise<unknown>((resolve, reject) => {
+        streams.set(sessionId, event => resolve({ type: "StreamData", event }));
+        failures.set(sessionId, reject);
+      });
     }) as Host["read"],
   };
-  const root = new Root(host, path, { sessionId: "root" });
+  const root = new Root(host, path, { sessionId: id });
   t.after(() => root.close());
   await setImmediate();
   async function emit(event: SessionEvent) {
@@ -84,7 +91,11 @@ async function setup(t: TestContext, items: SessionItem[] = []) {
     next(event);
     await setImmediate();
   }
-  return { root, messages, snapshots, commands, emit, path };
+  async function fail(sessionId: string, message: string) {
+    failures.get(sessionId)!(new Error(message));
+    await setImmediate();
+  }
+  return { root, messages, snapshots, commands, changed, emit, fail, path };
 }
 
 test("迟到、分帧和重复回执归旧版本，下级同名委派不串账", async t => {
@@ -210,16 +221,14 @@ test("模型可见的待办使用英文，保留用户任务原文", async t => 
   assert.equal(JSON.parse(await root.task({ op: "list", taskId })).versions[0].request, request);
 });
 
-test("创建高权限子会话要等人授权，各自的队列只列出本会话的任务", async t => {
+test("创建高权限子会话要等人授权", async t => {
   const pending = card("pi", "queued");
   delete pending.delegation.childSessionId;
   pending.delegation.permissionRequest = { parentMode: "auto", requestedMode: "full-access", harness: "pi" };
   const { root } = await setup(t, [pending]);
-  const second = await setup(t);
-  const rows = root.queue.rows("root", root.ledger, true);
+  const rows = root.queue.rows("root", root.ledger);
   assert.equal(rows[0].rank, 0);
-  assert.match(rows[0].detail!, /等待用户授权 pi auto → full-access/);
-  assert.equal(second.root.queue.rows("other", second.root.ledger).length, 0);
+  assert.match(rows[0].detail!, /User authorization required pi auto → full-access/);
   pending.delegation.permissionRequest.decision = "allowOnce";
   assert.equal(root.queue.rows("root", root.ledger)[0].rank, 2);
 });
@@ -252,4 +261,87 @@ test("换上下文时带最新一版的要求，过长时截断并注明怎么�
   assert.equal(entries[1], "Long (taskId long, version 1)\nrequest: " + "限".repeat(500) + " [truncated, use task list with taskId long]");
   assert.match(entries[2], /^Login \(taskId a, version 3\)\nrequest: Keep the API stable\.\nTests must pass\.\ndelegation d1: unknown$/);
   assert.match(more, /taskId/);
+});
+
+const approval = (id: string, reviewingSession?: string): SessionItem => ({ type: "approval", id, turnId: "t", parentItemId: "p", status: "pending",
+  prompt: "运行 `pnpm migrate`", options: ["allowOnce", "deny"], startedAt: 5, reviewingSession });
+
+/** 面板里一段的各行：标题、状态、说明。 */
+function section(root: Root, group: string) {
+  return board(root).items.filter(item => item.group === group).map(({ title, status, detail }) =>
+    [title, status, detail].map(text => typeof text === "object" ? text.zh : text));
+}
+
+test("两个总管共用数据目录，任务面板各看各的，状态变化只通知自己", async t => {
+  const first = await setup(t, [card("a", "running")]);
+  const other = card("b", "completed", "other");
+  other.receipt = { turnId: "t", revision: 1, status: "completed", text: "", summary: { submitted: true, outcome: "partial", text: "写完了", decision: "要不要发布？" } };
+  const second = await setup(t, [other], first.path, "other");
+  await first.root.task({ op: "upsert", title: "登录", delegationIds: ["a"] });
+  await second.root.task({ op: "upsert", title: "导出", delegationIds: ["b"] });
+  await Promise.all([first.root.refresh(), second.root.refresh()]);
+  assert.deepEqual(section(first.root, "tasks"), [["登录", "进行中", undefined]]);
+  assert.deepEqual([section(first.root, "needs"), board(first.root).badge], [[], undefined]);
+  assert.deepEqual(section(second.root, "needs"), [["要不要发布？", undefined, "导出"]]);
+  assert.deepEqual(section(second.root, "tasks"), [["导出", "等你", "写完了"]]);
+  assert.equal(board(second.root).badge, "1");
+  first.changed.length = second.changed.length = 0;
+  await first.emit({ type: "ItemUpdated", sessionId: "root", seq: 2, item: card("a", "failed") });
+  assert.deepEqual([first.changed, second.changed], [["root"], []]);
+  await first.root.refresh();
+  assert.deepEqual(section(first.root, "tasks").map(row => row[1]), ["出错"]);
+});
+
+test("任务面板列出各种等用户的事，点开到能处理的会话，上级判断中的审批不算", async t => {
+  const asking = card("ask", "queued");
+  delete asking.delegation.childSessionId;
+  asking.delegation.permissionRequest = { parentMode: "auto", requestedMode: "full-access", harness: "pi" };
+  const remote = card("remote", "awaiting_input");
+  Object.assign(remote.delegation, { deviceId: "other", targetPeerId: "peer" });
+  remote.pending = [{ deviceId: "other", sessionId: "child-remote", itemId: "q", turnId: "t", kind: "question", status: "pending" }];
+  const { root, emit } = await setup(t, [asking, remote, card("local", "awaiting_input"), card("lost", "unknown"), approval("own")]);
+  await root.refresh();
+  await emit({ type: "ItemAdded", sessionId: "child-local", seq: 2, item: approval("ap", "root") });
+  assert.deepEqual(section(root, "tasks").find(row => row[0] === "local"), ["local", "等总管", undefined]);
+  await emit({ type: "ItemUpdated", sessionId: "child-local", seq: 3, item: approval("ap") });
+  const view = board(root);
+  const needs = view.items.filter(item => item.group === "needs");
+  assert.deepEqual(needs.map(item => item.link), [
+    { type: "session", sessionId: "root", peerId: undefined }, { type: "session", sessionId: "root", peerId: undefined },
+    { type: "session", sessionId: "child-local", peerId: undefined }, { type: "session", sessionId: "child-remote", peerId: "peer" },
+  ]);
+  assert.equal(view.badge, "4");
+  assert.deepEqual(Object.fromEntries(section(root, "tasks").map(row => [row[0], row[1]])), { ask: "等你", remote: "等你", local: "等你", lost: "出错" });
+  // 内部说法不出现在显示的文字里。
+  for (const { title, detail, status } of view.items) assert.doesNotMatch(JSON.stringify([title, detail, status]), /child-|root|awaiting_input|unknown|\bpi\b/);
+});
+
+test("总管留给用户的决定在下一次修订后消失，结束的任务收到最后，返工只列新派出的", async t => {
+  const old = card("a", "completed");
+  const { root } = await setup(t, [old, card("b", "running"), card("c", "completed"), card("loose", "cancelled")]);
+  await root.task({ op: "upsert", taskId: "x", title: "登录", delegationIds: ["a"] });
+  await root.task({ op: "upsert", taskId: "x", title: "登录", expectedVersion: 1, delegationIds: ["b"], decision: "用短信还是邮箱？" });
+  await root.task({ op: "upsert", taskId: "y", title: "发布说明", delegationIds: ["c"] });
+  await root.refresh();
+  assert.deepEqual(section(root, "needs"), [["用短信还是邮箱？", undefined, "登录"]]);
+  assert.match(await root.task({ op: "list" }), /用短信还是邮箱/);
+  assert.deepEqual(section(root, "tasks").sort(), [["发布说明", "等总管", undefined], ["登录", "等你", undefined]]);
+  await root.task({ op: "upsert", taskId: "x", expectedVersion: 2 });
+  await root.task({ op: "close", taskId: "y", expectedVersion: 1 });
+  assert.deepEqual(section(root, "needs"), []);
+  assert.deepEqual(section(root, "tasks"), [["登录", "进行中", undefined]]);
+  assert.deepEqual(section(root, "finished"), [["发布说明", "完成", undefined], ["loose", "已取消", undefined]]);
+});
+
+test("读取中断后自动重新订阅，恢复时面板跟着更新", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { root, changed, fail } = await setup(t, [card("a", "running")]);
+  changed.length = 0;
+  await fail("child-a", "Store busy");
+  assert.equal(root.queue.unavailable.get("child-a"), "Store busy");
+  assert.deepEqual(changed, ["root"]);
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  assert.equal(root.queue.unavailable.size, 0);
+  assert.deepEqual(changed, ["root", "root"]);
 });

@@ -10,6 +10,7 @@ export interface TaskInput {
   request?: string;
   expectedVersion?: number;
   delegationIds?: string[];
+  decision?: string;
 }
 
 // 只记摘要。全文留在子会话，按委派 ID 另取。
@@ -25,6 +26,9 @@ interface Version {
   title: string;
   request?: string;
   closed: boolean;
+  // 总管留给用户决定的事，只对这一版有效。
+  decision?: string;
+  at: number;
   delegationIds: string[];
   receipts: Receipt[];
 }
@@ -60,7 +64,7 @@ export class Ledger {
     if (delegationIds.some(id => this.owner(id))) throw new Error("Delegation already linked to a task version");
     const next: Version = {
       taskId, version: (last?.version ?? 0) + 1, title, request: input.request ?? last?.request,
-      closed: input.op === "close", delegationIds, receipts: [],
+      closed: input.op === "close", decision: input.decision, at: Date.now(), delegationIds, receipts: [],
     };
     this.versions.push(next);
     this.save();
@@ -75,14 +79,18 @@ export class Ledger {
     return this.versions.some(v => v.taskId === taskId && v.closed);
   }
 
+  // 每个任务的最新版本。
+  latest() {
+    return new Map(this.versions.map(v => [v.taskId, v]));
+  }
+
   // 每个任务取最新版本，附各版直属委派的当前状态和最近一次摘要。
   overview(root: string, delegations: Delegation[]) {
-    const latest = new Map(this.versions.map(v => [v.taskId, v]));
-    return [...latest.values()].map(({ taskId, version, title, closed }) => {
+    return [...this.latest().values()].map(({ taskId, version, title, closed, decision }) => {
       if (closed) return { taskId, version, title, closed };
       const versions = this.versions.filter(v => v.taskId === taskId);
       const receipts = versions.flatMap(v => v.receipts).filter(r => r.parentSessionId === root);
-      return { taskId, version, title, delegations: versions.flatMap(v => v.delegationIds).map(delegationId => {
+      return { taskId, version, title, ...(decision && { decision }), delegations: versions.flatMap(v => v.delegationIds).map(delegationId => {
         const edge = delegations.find(d => d.parentSessionId === root && d.id === delegationId);
         const last = receipts.filter(r => r.delegationId === delegationId).sort((a, b) => b.revision - a.revision)[0];
         return { delegationId, state: edge?.state, childSessionId: edge?.childSessionId,

@@ -1,3 +1,4 @@
+import timers from "node:timers/promises";
 import { applyItemDelta, type DelegationItem, type SessionEvent, type SessionItem } from "@tenonade/protocol";
 import type { ContextCollectResult, SessionBound, PluginToolArguments } from "@tenonade/protocol/plugin-rpc";
 import { Ledger, type TaskInput } from "./ledger.ts";
@@ -31,6 +32,10 @@ export class Root {
     void this.watch(binding.sessionId);
   }
 
+  private changed() {
+    this.host.changed(this.binding.sessionId);
+  }
+
   close() {
     this.stop.abort();
     for (const timer of this.unknown.values()) clearTimeout(timer);
@@ -62,29 +67,31 @@ export class Root {
     if (this.watching.has(sessionId)) return;
     this.watching.add(sessionId);
     const { signal } = this.stop;
-    try {
+    while (!signal.aborted) try {
+      const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal);
+      this.queue.snapshot(snap);
+      for (const item of snap.items) {
+        this.follow(item);
+        // 内核按 revision 去重，重启或重新绑定后可以放心补提醒。下级委派没有这层去重，只在变化时提醒。
+        if (item.type === "delegation" && sessionId === this.binding.sessionId) this.checkUnknown(item);
+      }
+      this.changed();
+      let cursor = snap.cursor;
       while (!signal.aborted) {
-        const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal);
-        this.queue.snapshot(snap);
-        for (const item of snap.items) {
-          this.follow(item);
-          // 内核按 revision 去重，重启或重新绑定后可以放心补提醒。下级委派没有这层去重，只在变化时提醒。
-          if (item.type === "delegation" && sessionId === this.binding.sessionId) this.checkUnknown(item);
-        }
-        this.host.changed();
-        let cursor = snap.cursor;
-        while (!signal.aborted) {
-          const { event } = await this.host.read({ type: "Subscribe", sessionId, cursor }, signal);
-          if (event.type === "SnapshotRequired") break;
-          cursor = event.seq;
-          this.event(event);
-        }
+        const { event } = await this.host.read({ type: "Subscribe", sessionId, cursor }, signal);
+        if (event.type === "SnapshotRequired") break;
+        cursor = event.seq;
+        this.event(event);
       }
     } catch (error) {
-      if (signal.aborted) return;
-      this.watching.delete(sessionId);
-      this.queue.unavailable.set(sessionId, (error as Error).message);
-      this.host.changed();
+      const { message } = error as Error;
+      // 解绑后不再有权读取，由宿主下次绑定重新开始。
+      if (signal.aborted || message.includes("outside plugin scope")) return;
+      if (!this.queue.unavailable.has(sessionId)) {
+        this.queue.unavailable.set(sessionId, message);
+        this.changed();
+      }
+      await timers.setTimeout(5000, undefined, { signal }).catch(() => {});
     }
   }
 
@@ -105,7 +112,7 @@ export class Root {
       .catch((error: Error) => {
         if (this.stop.signal.aborted) return;
         this.queue.unavailable.set(sessionId, error.message);
-        this.host.changed();
+        this.changed();
       });
   }
 
@@ -124,17 +131,17 @@ export class Root {
       this.queue.item(event.sessionId, next);
       if (event.endStatus) {
         this.follow(next);
-        this.host.changed();
+        this.changed();
       }
       return;
     }
     if (event.type === "ItemAdded" || event.type === "ItemUpdated") {
-      if (!["delegation", "subagent", "question"].includes(event.item.type)) return;
+      if (!["delegation", "subagent", "question", "approval"].includes(event.item.type)) return;
       const item = event.item;
       if (item.type === "delegation") this.checkUnknown(item);
       this.follow(item);
     }
-    if (this.queue.event(event)) this.host.changed();
+    if (this.queue.event(event)) this.changed();
   }
 
   // 换上下文时带上未完成的任务，最近改过的在前。要求最多占一半，给其他任务和委派摘要留位置。
@@ -179,7 +186,7 @@ export class Root {
     }
     const version = this.ledger.revise(input);
     for (const item of this.queue.cards.values()) this.follow(item);
-    this.host.changed();
+    this.changed();
     return JSON.stringify(version);
   }
 }

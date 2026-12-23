@@ -21,7 +21,7 @@
       "tools": [
         {
           "name": "task",
-          "description": "Link delegationIds on upsert. Pass expectedVersion to revise or close. List shows latest results. Add taskId for history.",
+          "description": "Link delegationIds on upsert. Pass expectedVersion to revise or close. List shows latest results. Add taskId for history. Set decision to what the user must decide. The next revision clears it.",
           "inputSchema": {
             "type": "object",
             "properties": {
@@ -55,6 +55,11 @@
                   "type": "string",
                   "minLength": 1
                 }
+              },
+              "decision": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 300
               }
             },
             "required": [
@@ -67,23 +72,14 @@
     },
     "panels": [
       {
-        "id": "queue",
+        "id": "board",
         "title": {
-          "zh": "注意力队列",
-          "en": "Attention queue"
+          "zh": "任务面板",
+          "en": "Task board"
         },
-        "icon": "inbox",
-        "kind": "native"
-      }
-    ],
-    "actions": [
-      {
-        "id": "refresh",
-        "title": {
-          "zh": "刷新注意力队列",
-          "en": "Refresh attention queue"
-        },
-        "fields": []
+        "icon": "list",
+        "kind": "native",
+        "requires": "session"
       }
     ]
   }
