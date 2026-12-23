@@ -1,5 +1,5 @@
 import timers from "node:timers/promises";
-import { applyItemDelta, type DelegationItem, type SessionEvent, type SessionItem } from "@tenonade/protocol";
+import { applyItemDelta, type DelegationItem, type SessionEvent, type SessionItem, type Snapshot } from "@tenonade/protocol";
 import type { ContextCollectResult, SessionBound, PluginToolArguments } from "@tenonade/protocol/plugin-rpc";
 import { Ledger, type TaskInput } from "./ledger.ts";
 import { Queue, providerError } from "./queue.ts";
@@ -68,7 +68,12 @@ export class Root {
     this.watching.add(sessionId);
     const { signal } = this.stop;
     while (!signal.aborted) try {
-      const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal);
+      const since = Date.now();
+      const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal).catch((error: Error) => {
+        // 历史太长时没有快照，从头重放事件。
+        if (!error.message.includes("exceeds 1 MiB")) throw error;
+        return { type: "Snapshot", sessionId, cursor: 0, entities: [], items: [] } satisfies Snapshot;
+      });
       this.queue.snapshot(snap);
       for (const item of snap.items) {
         this.follow(item);
@@ -81,7 +86,7 @@ export class Root {
         const { event } = await this.host.read({ type: "Subscribe", sessionId, cursor }, signal);
         if (event.type === "SnapshotRequired") break;
         cursor = event.seq;
-        this.event(event);
+        this.event(event, since);
       }
     } catch (error) {
       const { message } = error as Error;
@@ -116,9 +121,9 @@ export class Root {
       });
   }
 
-  private event(event: SessionEvent) {
-    // 普通回执由内核投递给直接父会话。仅补充没有直接回执的阻塞变化。
-    if (event.type === "TurnEnded" && event.error && providerError(event.error)) {
+  private event(event: SessionEvent, since: number) {
+    // 普通回执由内核投递给直接父会话。仅补充没有直接回执的阻塞变化，重放到的旧失败不再提醒。
+    if (event.type === "TurnEnded" && event.error && providerError(event.error) && (event.endedAt ?? since) >= since) {
       const edge = [...this.queue.cards.values()].find(c => c.delegation.childSessionId === event.sessionId);
       if (edge && edge.delegation.parentSessionId !== this.binding.sessionId && edge.notification !== "none") {
         this.remind("A nested delegation failed with " + event.error.kind);
@@ -152,14 +157,17 @@ export class Root {
     const open = this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []).filter(task => !task.closed)
       .sort((a, b) => recency(b.taskId) - recency(a.taskId));
     const share = Math.floor(maxTokens / 2 / Math.max(1, open.length));
-    const entries = open.map(({ taskId, version, title, delegations = [] }) => [
+    const endedAt = (id: string) => [...this.queue.cards.values()]
+      .find(({ delegation: d }) => d.parentSessionId === sessionId && d.id === id)?.endedAt;
+    const entries = open.map(({ taskId, version, title, decision, delegations = [] }) => [
       `${title} (taskId ${taskId}, version ${version})`,
       ...this.request(taskId, title, share),
+      ...(decision ? ["user decision needed: " + decision] : []),
       ...delegations.map(({ delegationId, state, childSessionId, result }) => [
         `delegation ${delegationId}: ${state ?? "unknown"}${childSessionId ? `, session ${childSessionId}` : ""}`,
         ...(result ? [`${result.outcome ?? "reply"}: ${result.text}`] : []),
         ...(result?.openIssues ?? []).map(issue => "open issue: " + issue),
-        ...(result?.decision ? ["user decision needed: " + result.decision] : []),
+        ...(result?.decision && !this.ledger.handled(delegationId, endedAt(delegationId)) ? ["user decision needed: " + result.decision] : []),
       ].join("\n")),
     ].join("\n"));
     return { title: "Open tasks", entries, omitted: 0, more: "Read the rest with task list. Add taskId for the full request." };

@@ -79,6 +79,13 @@ export class Ledger {
     return this.versions.some(v => v.taskId === taskId && v.closed);
   }
 
+  // 结果交回后总管又改过或结束了任务，说明结果里要用户决定的事已经处理。
+  handled(delegationId: string, endedAt = 0) {
+    const owner = this.owner(delegationId);
+    const now = owner && this.latest().get(owner.taskId)!;
+    return !!now && now !== owner && (now.closed || now.at > endedAt);
+  }
+
   // 每个任务的最新版本。
   latest() {
     return new Map(this.versions.map(v => [v.taskId, v]));

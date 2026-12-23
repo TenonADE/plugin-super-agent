@@ -55,7 +55,7 @@ test("修订和结束都要核对版本，历史委派不可改挂，重启后�
   assert.equal(new Ledger(path, "other").versions.length, 0);
 });
 
-async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), id = "root") {
+async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), id = "root", tooLong = false) {
   const messages: (string | undefined)[][] = [];
   const snapshots = new Map<string, SessionItem[]>([[id, items]]);
   const streams = new Map<string, (event: SessionEvent) => void>();
@@ -68,6 +68,7 @@ async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), i
     read: (async (cmd: Command) => {
       commands.push(cmd);
       const { sessionId } = cmd;
+      if (cmd.type === "GetSnapshot" && tooLong) throw new Error("Snapshot exceeds 1 MiB");
       if (cmd.type === "GetSnapshot") return {
         type: "Snapshot", sessionId, cursor: 1, entities: [], items: snapshots.get(sessionId) ?? [],
       } satisfies Snapshot;
@@ -247,6 +248,11 @@ test("换上下文时只带未完成的任务，最近改动在前，附委派�
   assert.equal(entries.length, 2);
   assert.match(entries[0], /^Second \(taskId b, version 1\)$/);
   assert.match(entries[1], /^First \(taskId a, version 1\)\ndelegation d1: completed, session child-d1\npartial: half done\nopen issue: no tests\nuser decision needed: Ship it\?\ndelegation d2: running/);
+  // 用户答复后总管修订了任务，旧决定不再带上，新留的决定要带上。
+  await root.task({ op: "upsert", taskId: "a", expectedVersion: 1, decision: "Which channel?" });
+  const [revised] = (await root.context(4000)).entries;
+  assert.match(revised, /^First \(taskId a, version 2\)\nuser decision needed: Which channel\?\n/);
+  assert.doesNotMatch(revised, /Ship it/);
 });
 
 test("换上下文时带最新一版的要求，过长时截断并注明怎么查，不挤掉其他任务", async t => {
@@ -351,6 +357,32 @@ test("总管留给用户的决定在下一次修订后消失，结束的任务�
   assert.deepEqual(section(root, "needs"), []);
   assert.deepEqual(section(root, "tasks"), [["登录", "进行中", undefined]]);
   assert.deepEqual(section(root, "finished"), [["发布说明", "完成", undefined], ["loose", "已取消", undefined]]);
+});
+
+test("历史太长没有快照时从头重放，仍能列出待办，旧失败不再提醒", async t => {
+  const { root, commands, messages, emit } = await setup(t, [], dir(t), "root", true);
+  assert.deepEqual(commands.at(-1), { type: "Subscribe", sessionId: "root", cursor: 0 });
+  await emit({ type: "ItemAdded", sessionId: "root", seq: 1, item: card("a", "running") });
+  await emit({ type: "ItemAdded", sessionId: "root", seq: 2, item: approval("own") });
+  await emit({ type: "ItemAdded", sessionId: "child-a", seq: 1, item: card("nested", "running", "child-a") });
+  const failed = { type: "TurnEnded", sessionId: "child-nested", turnId: "t", status: "failed", error: { kind: "overloaded" } } as const;
+  await emit({ ...failed, seq: 1, endedAt: 1 });
+  assert.deepEqual(messages, []);
+  await emit({ ...failed, seq: 2, endedAt: Date.now() + 1000 });
+  assert.equal(messages.length, 1);
+  assert.equal(board(root).badge, "1");
+});
+
+test("其他电脑上的下级委派要授权时，用委派 ID 定位", async t => {
+  const remote = card("remote", "running");
+  Object.assign(remote.delegation, { deviceId: "other", targetPeerId: "peer" });
+  const { root } = await setup(t, [remote]);
+  await root.refresh();
+  const { delegation } = card("inner", "queued", "child-remote");
+  delete delegation.childSessionId;
+  root.queue.tree!.delegations.push({ ...delegation, deviceId: "other",
+    permissionRequest: { parentMode: "auto", requestedMode: "full-access", harness: "pi" } });
+  assert.deepEqual(board(root).items[0].link, { type: "session", sessionId: "child-remote", peerId: "peer", itemId: "inner" });
 });
 
 test("读取中断后自动重新订阅，恢复时面板跟着更新", async t => {

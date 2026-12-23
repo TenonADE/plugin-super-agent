@@ -58,7 +58,8 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
     need(d, {
       id: `permission/${d.parentSessionId}/${d.id}`,
       title: { zh: `是否允许使用“${to.zh}”权限？派出它的任务是“${from.zh}”`, en: `Allow “${to.en}” permission? The task that started it has “${from.en}”` },
-      ...session(d.parentSessionId, peerOf(byChild(d.parentSessionId)), queue.card(d)?.id),
+      // 其他电脑上的下级委派拿不到卡片，用委派 ID 定位。
+      ...session(d.parentSessionId, peerOf(byChild(d.parentSessionId)), queue.card(d)?.id ?? d.id),
     });
   }
   for (const [sessionId, dialogs] of queue.dialogs) {
@@ -88,10 +89,7 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
     const card = queue.card(d);
     const decision = card?.receipt?.summary?.decision;
     if (!decision || !["reported", "completed"].includes(d.state)) continue;
-    // 结果交回后总管又改过或结束了任务，说明已经处理。
-    const owner = ledger.owner(d.id);
-    const now = owner && latest.get(owner.taskId)!;
-    if (now && now !== owner && (now.closed || now.at > (card.endedAt ?? 0))) continue;
+    if (ledger.handled(d.id, card.endedAt)) continue;
     // 用户在总管对话里答复。
     need(d, { id: "decision/" + d.id, title: decision, updatedAt: card.endedAt, ...session(root) });
   }
