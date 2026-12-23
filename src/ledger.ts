@@ -60,7 +60,8 @@ export class Ledger {
     if (last?.closed) throw new Error("Task already closed");
     const title = input.title ?? last?.title ?? input.request;
     if (!title?.trim()) throw new Error("Provide a title or request");
-    const delegationIds = [...new Set(input.delegationIds)];
+    // 已关联到本任务的留在原来那一版。
+    const delegationIds = [...new Set(input.delegationIds)].filter(id => this.owner(id)?.taskId !== taskId);
     if (delegationIds.some(id => this.owner(id))) throw new Error("Delegation already linked to a task version");
     const next: Version = {
       taskId, version: (last?.version ?? 0) + 1, title, request: input.request ?? last?.request,

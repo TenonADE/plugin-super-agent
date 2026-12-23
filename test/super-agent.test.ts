@@ -19,7 +19,7 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   assert.equal(manifest.contributes.sessionMessages, true);
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
-  assert.equal(estimate(instructions!), 489);
+  assert.equal(estimate(instructions!), 513);
   assert.equal(estimate(JSON.stringify(tools![0])), 170);
 });
 
@@ -46,9 +46,12 @@ test("修订和结束都要核对版本，历史委派不可改挂，重启后�
   assert.equal(first.version, 1);
   assert.throws(() => ledger.revise({ op: "upsert", taskId }), /Version conflict/);
   assert.throws(() => ledger.revise({ op: "close", taskId, expectedVersion: 2 }), /Version conflict/);
-  assert.throws(() => ledger.revise({ op: "upsert", taskId, expectedVersion: 1, delegationIds: ["d1"] }), /already linked/);
-  const second = ledger.revise({ op: "upsert", taskId, expectedVersion: 1, request: "核对" });
+  assert.throws(() => ledger.revise({ op: "upsert", title: "其他任务", delegationIds: ["d1"] }), /already linked/);
+  // 重复关联到同一任务时忽略，仍归原来那一版。
+  const second = ledger.revise({ op: "upsert", taskId, expectedVersion: 1, request: "核对", delegationIds: ["d1", "d2"] });
   assert.equal(second.version, 2);
+  assert.deepEqual(second.delegationIds, ["d2"]);
+  assert.equal(ledger.owner("d1"), first);
   assert.throws(() => ledger.revise({ op: "upsert", taskId, expectedVersion: 1 }), /Version conflict/);
   ledger.revise({ op: "close", taskId, expectedVersion: 2 });
   assert.equal(new Ledger(path, "root").closed(taskId), true);

@@ -16,7 +16,7 @@ tenon session plugins "$ROOT" --managed-project "$API" --managed-project "$DOCS"
 
 Super Agent 有自己的工作目录，不属于任何项目，可以直接改负责的本机项目。`list_projects` 列出可选项目，派任务必须写明项目。本机项目用 `projectId`，跨机选择来源仓库时用 `sourceProjectId`。负责本机项目不授予读取其他会话的权限，需要旧会话背景时由用户显式 `@` 引用。
 
-Super Agent 默认在主对话里解决问题。需要和用户反复讨论、又会占用主对话大量上下文的事，才用 `propose_topics` 提议话题，一次一个，用户在桌面端点“开始”后才开出话题。话题只聊方案，结论自动交回，由 Super Agent 判断是否调整、取消或派新任务。话题可以用 `task` 的 `list` 查看清单，不能修改。内置记忆启用后，默认读写此 Super Agent 自己的记忆，显式传 `projectId` 才使用项目记忆。
+Super Agent 默认在主对话里解决问题。需要和用户反复讨论、又会占用主对话大量上下文的事，才用 `propose_topics` 提议话题，一次一个，用户在桌面端点“开始”后才开出话题。话题只聊方案，结论自动交回，由 Super Agent 判断是否调整、取消或派新任务。话题可以用 `task` 的 `list` 查看清单，不能修改。内置记忆启用后，默认读写此 Super Agent 自己的记忆，显式传 `projectId` 才使用项目记忆。长期偏好和约束只存进这里，不写助手自带的记忆文件，话题结论已有记录，不再另存。
 
 ## 开发与构建
 
@@ -29,11 +29,11 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 489 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
+完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 513 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 
-- 用 `task` 的 `upsert` 新建任务，提供标题或要求。可自定 `taskId`，省略时自动生成。用 `delegationIds` 关联本版派出的委派，和 `delegate` 使用相同 ID。
+- 用 `task` 的 `upsert` 新建任务，提供标题或要求。可自定 `taskId`，省略时自动生成。用 `delegationIds` 关联本版派出的委派，和 `delegate` 使用相同 ID。已关联到同一任务的 ID 会忽略，关联到其他任务的报错。
 - 修订和 `close` 都要带 `taskId` 和当前 `expectedVersion`。新版本保留任务要求，旧版委派不能改挂。`decision` 写需要用户决定的事，只对这一版有效，下次修订就清除。下级委派沿父链归到同一版本。回执按父会话、委派 ID 和 revision 去重，迟到也归原版。
 - `list` 返回各任务的最新版本、直属委派的当前状态和最近一次摘要，以及注意力队列。带 `taskId` 时返回该任务的全部版本、要求和历史回执。回执只存摘要，全文用 `read_session` 的 `delegationId` 和 `revision` 读取。账本按根会话分文件保存在宿主分配的插件数据目录。
 - 队列依次显示等人、阻塞或 unknown、等 agent、待核对。委派创建更高权限的会话时，无论是否使用同一 harness，待授权的委派都列为等人，显示目标与新旧档位。只有用户能授权。跨机只使用宿主提供的委派状态和待办引用。队列随 `list` 交给模型，用户看任务面板。额度耗尽或服务故障时显示错误分类和可用的重试时间，先问用户，不自动换 provider 或 harness。
