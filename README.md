@@ -8,13 +8,13 @@ Tenon 官方协调插件。可创建多个 Super Agent，各自管理一个或�
 
 ```sh
 tenon plugin enable super-agent
-tenon session create --project "$APP" --runtime "$RUNTIME" --title "发布检查" --managed-project "$API"
+tenon session create --runtime "$RUNTIME" --title "发布检查" --managed-project "$APP" --managed-project "$API"
 tenon session plugins "$ROOT" --managed-project "$API" --managed-project "$DOCS"
 ```
 
 只在另一台已连接电脑上的项目用 `--remote-project "$PEER:$PROJECT"` 添加，可重复，编号见 `tenon project list --remote`。这样的项目在 `list_projects` 里标明 `computer`，任务直接在那台电脑的独立工作树里做，默认从该项目当前 HEAD 开始。那里的已有会话只能读取。电脑离线、项目被移除或配对被撤销时标明 `unavailable`，不影响其他项目。
 
-主项目始终是工作目录，必须在本机。`list_projects` 列出可选项目。委派给本机其他项目时用 `projectId`，跨机选择来源仓库时用 `sourceProjectId`。负责本机项目不授予读取其他会话的权限，需要旧会话背景时由用户显式 `@` 引用。内置记忆启用后，默认读写此 Super Agent 自己的记忆，显式传 `projectId` 才使用项目记忆。
+Super Agent 有自己的工作目录，不属于任何项目，可以直接改负责的本机项目。`list_projects` 列出可选项目，派任务必须写明项目。本机项目用 `projectId`，跨机选择来源仓库时用 `sourceProjectId`。负责本机项目不授予读取其他会话的权限，需要旧会话背景时由用户显式 `@` 引用。内置记忆启用后，默认读写此 Super Agent 自己的记忆，显式传 `projectId` 才使用项目记忆。
 
 ## 开发与构建
 
@@ -27,7 +27,7 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 344 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
+完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 370 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 
