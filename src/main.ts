@@ -25,7 +25,8 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
       const root = roots.get(request.params.sessionId);
       if (!root) throw new Error("Session is no longer bound");
       if (request.params.name !== "task") throw new Error("Unknown tool");
-      return { type: "PluginToolResult", text: await root.task(request.params.arguments) };
+      const { arguments: args, scope } = request.params;
+      return { type: "PluginToolResult", text: await root.task(args, scope?.readOnly) };
     }
     case "context.collect": {
       const root = roots.get(request.params.sessionId);

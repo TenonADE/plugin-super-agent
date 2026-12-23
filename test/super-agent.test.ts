@@ -19,7 +19,7 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   assert.equal(manifest.contributes.sessionMessages, true);
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
-  assert.equal(estimate(instructions!), 370);
+  assert.equal(estimate(instructions!), 430);
   assert.equal(estimate(JSON.stringify(tools![0])), 170);
 });
 
@@ -119,6 +119,12 @@ test("迟到、分帧和重复回执归旧版本，下级同名委派不串账",
   assert.equal(versions[0].receipts[1].deliveredToTurnId, "follow");
   assert.deepEqual(versions[1].receipts, []);
   assert.deepEqual(messages, []);
+  assert.deepEqual(JSON.parse(await root.task({ op: "list", taskId: "t" })).versions, versions);
+  // 话题只读，改不动清单。
+  assert.deepEqual(JSON.parse(await root.task({ op: "list", taskId: "t" }, true)).versions, versions);
+  for (const op of ["upsert", "close"]) {
+    await assert.rejects(root.task({ op, taskId: "t", title: "话题", expectedVersion: 2 }, true), /only list tasks/);
+  }
   assert.deepEqual(JSON.parse(await root.task({ op: "list", taskId: "t" })).versions, versions);
   assert.deepEqual(JSON.parse(await root.task({ op: "list" })).tasks, [{ taskId: "t", version: 2, title: "新版", delegations: [
     { delegationId: "a", state: "completed", childSessionId: "child-a", revision: 1, result: { submitted: false, text: "旧版" } },

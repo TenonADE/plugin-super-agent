@@ -180,7 +180,8 @@ export class Root {
     return ["request: " + text + (text === request ? "" : ` [truncated, use task list with taskId ${taskId}]`)];
   }
 
-  async task(args: PluginToolArguments) {
+  /** 话题以 readOnly 查看主对话的任务清单。 */
+  async task(args: PluginToolArguments, readOnly = false) {
     const input = args as unknown as TaskInput;
     if (input.op === "list") {
       await this.refresh();
@@ -192,6 +193,7 @@ export class Root {
         attention: this.queue.rows(sessionId, this.ledger).sort((a, b) => a.rank - b.rank),
       });
     }
+    if (readOnly) throw new Error("Topics can only list tasks. The main conversation updates them");
     const version = this.ledger.revise(input);
     for (const item of this.queue.cards.values()) this.follow(item);
     this.changed();
