@@ -228,14 +228,28 @@ test("换上下文时只带未完成的任务，最近改动在前，附委派�
   const done = { ...card("d1", "completed"), receipt: { revision: 1, status: "completed", text: "full",
     summary: { submitted: true, outcome: "partial", text: "half done", openIssues: ["no tests"], decision: "Ship it?" } } } as DelegationItem;
   const { root } = await setup(t, [done, card("d2", "running")]);
-  assert.deepEqual((await root.context()).entries, []);
+  assert.deepEqual((await root.context(4000)).entries, []);
   await root.task({ op: "upsert", taskId: "a", title: "First", delegationIds: ["d1", "d2"] });
   await root.task({ op: "upsert", taskId: "closed", title: "Closed" });
   await root.task({ op: "close", taskId: "closed", expectedVersion: 1 });
   await root.task({ op: "upsert", taskId: "b", title: "Second" });
-  const { title, entries, omitted } = await root.context();
+  const { title, entries, omitted } = await root.context(4000);
   assert.deepEqual([title, omitted], ["Open tasks", 0]);
   assert.equal(entries.length, 2);
   assert.match(entries[0], /^Second \(taskId b, version 1\)$/);
   assert.match(entries[1], /^First \(taskId a, version 1\)\ndelegation d1: completed, session child-d1\npartial: half done\nopen issue: no tests\nuser decision needed: Ship it\?\ndelegation d2: running/);
+});
+
+test("换上下文时带最新一版的要求，过长时截断并注明怎么查，不挤掉其他任务", async t => {
+  const { root } = await setup(t);
+  await root.task({ op: "upsert", taskId: "a", title: "Login", request: "old limits" });
+  await root.task({ op: "upsert", taskId: "a", expectedVersion: 1, request: "Keep the API stable.\nTests must pass." });
+  await root.task({ op: "upsert", taskId: "a", expectedVersion: 2, delegationIds: ["d1"] });
+  await root.task({ op: "upsert", taskId: "long", request: "限".repeat(5000), title: "Long" });
+  await root.task({ op: "upsert", taskId: "bare", request: "Only a request" });
+  const { entries, more } = await root.context(3000);
+  assert.equal(entries[0], "Only a request (taskId bare, version 1)");
+  assert.equal(entries[1], "Long (taskId long, version 1)\nrequest: " + "限".repeat(500) + " [truncated, use task list with taskId long]");
+  assert.match(entries[2], /^Login \(taskId a, version 3\)\nrequest: Keep the API stable\.\nTests must pass\.\ndelegation d1: unknown$/);
+  assert.match(more, /taskId/);
 });

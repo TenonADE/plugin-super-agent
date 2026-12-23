@@ -4,6 +4,17 @@ import { Ledger, type TaskInput } from "./ledger.ts";
 import { Queue, providerError } from "./queue.ts";
 import type { Host } from "./rpc.ts";
 
+// 与宿主的估算一致：ASCII 四个字符一个 token，其他文字一字一个。
+function clipTokens(text: string, tokens: number) {
+  let left = tokens, end = 0;
+  for (const char of text) {
+    left -= char.charCodeAt(0) < 128 ? 0.25 : 1;
+    if (left < 0) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
 export class Root {
   readonly binding: Pick<SessionBound["params"], "sessionId">;
   readonly host: Host;
@@ -126,15 +137,17 @@ export class Root {
     if (this.queue.event(event)) this.host.changed();
   }
 
-  // 换上下文时带上未完成的任务，最近改过的在前。
-  async context(): Promise<ContextCollectResult> {
+  // 换上下文时带上未完成的任务，最近改过的在前。要求最多占一半，给其他任务和委派摘要留位置。
+  async context(maxTokens: number): Promise<ContextCollectResult> {
     await this.refresh();
     const { sessionId } = this.binding;
     const recency = (taskId: string) => this.ledger.versions.findLastIndex(v => v.taskId === taskId);
     const open = this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []).filter(task => !task.closed)
       .sort((a, b) => recency(b.taskId) - recency(a.taskId));
+    const share = Math.floor(maxTokens / 2 / Math.max(1, open.length));
     const entries = open.map(({ taskId, version, title, delegations = [] }) => [
       `${title} (taskId ${taskId}, version ${version})`,
+      ...this.request(taskId, title, share),
       ...delegations.map(({ delegationId, state, childSessionId, result }) => [
         `delegation ${delegationId}: ${state ?? "unknown"}${childSessionId ? `, session ${childSessionId}` : ""}`,
         ...(result ? [`${result.outcome ?? "reply"}: ${result.text}`] : []),
@@ -142,7 +155,14 @@ export class Root {
         ...(result?.decision ? ["user decision needed: " + result.decision] : []),
       ].join("\n")),
     ].join("\n"));
-    return { title: "Open tasks", entries, omitted: 0, more: "Read the rest with task list." };
+    return { title: "Open tasks", entries, omitted: 0, more: "Read the rest with task list. Add taskId for the full request." };
+  }
+
+  private request(taskId: string, title: string, maxTokens: number) {
+    const { request } = this.ledger.versions.findLast(v => v.taskId === taskId)!;
+    if (!request || request === title) return [];
+    const text = clipTokens(request, maxTokens);
+    return ["request: " + text + (text === request ? "" : ` [truncated, use task list with taskId ${taskId}]`)];
   }
 
   async task(args: PluginToolArguments) {

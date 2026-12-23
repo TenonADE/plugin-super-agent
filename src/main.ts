@@ -43,7 +43,7 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
     case "context.collect": {
       const root = roots.get(request.params.sessionId);
       if (!root) throw new Error("Session is no longer bound");
-      return root.context();
+      return root.context(request.params.maxTokens);
     }
     case "view.get": {
       await Promise.all([...roots.values()].map(refresh));
