@@ -19,7 +19,7 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   assert.equal(manifest.contributes.sessionMessages, true);
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
-  assert.equal(estimate(instructions!), 513);
+  assert.equal(estimate(instructions!), 515);
   assert.equal(estimate(JSON.stringify(tools![0])), 170);
 });
 
@@ -317,7 +317,7 @@ test("任务面板列出各种等用户的事，点开到能处理的会话，�
   const { root, emit } = await setup(t, [asking, remote, card("local", "awaiting_input"), card("lost", "unknown"), approval("own")]);
   await root.refresh();
   await emit({ type: "ItemAdded", sessionId: "child-local", seq: 2, item: approval("ap", "root") });
-  assert.deepEqual(section(root, "tasks").find(row => row[0] === "local"), ["local", "等总管", undefined]);
+  assert.deepEqual(section(root, "tasks").find(row => row[0] === "local"), ["local", "等 Domo", undefined]);
   await emit({ type: "ItemUpdated", sessionId: "child-local", seq: 3, item: approval("ap") });
   const view = board(root);
   const needs = view.items.filter(item => item.group === "needs");
@@ -360,7 +360,7 @@ test("总管留给用户的决定在下一次修订后消失，结束的任务�
   await root.refresh();
   assert.deepEqual(section(root, "needs"), [["用短信还是邮箱？", undefined, "登录"]]);
   assert.match(await root.task({ op: "list" }), /用短信还是邮箱/);
-  assert.deepEqual(section(root, "tasks").sort(), [["发布说明", "等总管", undefined], ["登录", "等你", undefined]]);
+  assert.deepEqual(section(root, "tasks").sort(), [["发布说明", "等 Domo", undefined], ["登录", "等你", undefined]]);
   await root.task({ op: "upsert", taskId: "x", expectedVersion: 2 });
   await root.task({ op: "close", taskId: "y", expectedVersion: 1 });
   assert.deepEqual(section(root, "needs"), []);

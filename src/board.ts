@@ -7,7 +7,7 @@ const FINISHED_LIMIT = 50;
 
 const status = {
   you: { status: { zh: "等你", en: "Needs you" }, tone: "waiting" },
-  agent: { status: { zh: "等总管", en: "With Super Agent" } },
+  agent: { status: { zh: "等 Domo", en: "With Domo" } },
   running: { status: { zh: "进行中", en: "In progress" }, tone: "running" },
   error: { status: { zh: "出错", en: "Error" }, tone: "error" },
   done: { status: { zh: "完成", en: "Done" }, tone: "success" },

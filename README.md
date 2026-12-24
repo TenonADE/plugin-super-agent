@@ -1,10 +1,10 @@
 # plugin-super-agent
 
-Tenon 官方协调插件。可创建多个 Super Agent，各自管理一个或多个项目。不同 Super Agent 可以负责相同项目。每个根会话独立记账、收取回执、核对结果。
+Tenon 官方协调插件，界面上叫 Domo。可创建多个 Super Agent，各自管理一个或多个项目。不同 Super Agent 可以负责相同项目。每个根会话独立记账、收取回执、核对结果。
 
 ## 使用
 
-随 daemon 提供的 Super Agent 默认关闭。在桌面侧栏点“启用 Super Agent”，选择负责的项目，发送第一条任务。之后可点“新建 Super Agent”，也可在会话设置中增减项目。命令行等效操作如下。
+随 daemon 提供的 Domo 默认关闭。在桌面侧栏点“启用 Domo”，选择负责的项目，发送第一条任务。之后可点“新建 Domo”，也可在会话设置中增减项目。命令行等效操作如下。
 
 ```sh
 tenon plugin enable super-agent
@@ -29,7 +29,7 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 513 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
+完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 515 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 
@@ -43,7 +43,7 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 ## 任务面板
 
-在桌面端打开一个 Super Agent，点标题栏的“任务面板”，或在侧栏“需要你”里点它。只显示这个 Super Agent 的内容，状态变化时自动更新，其他任务里不出现。命令行用 `tenon plugin view super-agent board --session "$ROOT"` 查看。
+在桌面端打开一个 Domo，点标题栏的“任务面板”。只显示这个 Domo 的内容，状态变化时自动更新，其他任务里不出现。命令行用 `tenon plugin view super-agent board --session "$ROOT"` 查看。
 
 - **等你决定**：待授权的委派、等用户处理的审批和提问、子任务摘要里的 `decision`，以及 `task` 的 `decision`。上级正在判断的本机审批不列。摘要里的 `decision` 在这个任务之后有新版本或结束时消失。面板标签显示数量。点审批或提问会选中对应卡片。连不上目标电脑时，缓存的请求不计入数量，重连后再核实。
 - **任务清单**：账本里的任务和没有记账的直属委派，写明状态、电脑、项目、助手、最近一次摘要和更新时间。一个任务同时派出几件时各占一行，返工后只列新派出的和仍在进行的。
