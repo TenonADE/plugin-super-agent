@@ -15,11 +15,11 @@ const status = {
 } satisfies Record<string, Pick<PluginViewItem, "status" | "tone">>;
 
 const modes: Record<DelegationPermissionMode, { zh: string; en: string }> = {
-  "approval-required": { zh: "需要审批", en: "Approval required" },
-  "auto-accept-edits": { zh: "自动接受编辑", en: "Auto-accept edits" },
-  auto: { zh: "自动", en: "Auto" },
-  "full-access": { zh: "完全访问", en: "Full access" },
-  "runtime-default": { zh: "助手默认", en: "Assistant default" },
+  "approval-required": { zh: "每一步都问我", en: "Ask me every time" },
+  "auto-accept-edits": { zh: "改文件不用问", en: "Edit files freely" },
+  auto: { zh: "让助手自己判断", en: "Let the assistant decide" },
+  "full-access": { zh: "完全放手", en: "Hands off" },
+  "runtime-default": { zh: "跟随助手", en: "Follow assistant" },
 };
 
 const pendingText = (kind: string): LocalizedText => kind === "approval" ? { zh: "有一项操作等你批准", en: "An action needs your approval" }
