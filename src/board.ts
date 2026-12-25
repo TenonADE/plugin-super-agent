@@ -1,4 +1,4 @@
-// 任务面板：一位总管的“等你决定”和“任务清单”。只填 ID，电脑、项目和助手的名称由客户端显示。
+// 任务面板：一位总管的“等你决定”“进行中”和“已结束”。只填 ID，电脑、项目和助手的名称由客户端显示。
 import { clipText, type Delegation, type DelegationPermissionMode } from "@tenonade/protocol";
 import type { LocalizedText, PluginListView, PluginViewItem } from "@tenonade/protocol/plugin-rpc";
 import type { Root } from "./root.ts";
@@ -139,7 +139,7 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
     type: "list",
     groups: [
       { id: "needs", title: { zh: "等你决定", en: "Needs your decision" }, empty: { zh: "没有需要你决定的事", en: "Nothing needs your decision" } },
-      { id: "tasks", title: { zh: "任务清单", en: "Tasks" }, empty: { zh: "没有正在进行的任务", en: "No tasks in progress" } },
+      { id: "tasks", title: { zh: "进行中", en: "In progress" }, empty: { zh: "没有正在进行的任务", en: "No tasks in progress" } },
       { id: "finished", title: { zh: "已结束", en: "Finished" }, collapsed: true },
     ],
     items: [...needs, ...tasks.filter(item => item.group === "tasks"), ...finished],

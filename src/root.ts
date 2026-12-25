@@ -180,7 +180,7 @@ export class Root {
     return ["request: " + text + (text === request ? "" : ` [truncated, use task list with taskId ${taskId}]`)];
   }
 
-  /** 话题以 readOnly 查看主对话的任务清单。 */
+  /** 话题以 readOnly 查看主对话的任务。 */
   async task(args: PluginToolArguments, readOnly = false) {
     const input = args as unknown as TaskInput;
     if (input.op === "list") {
