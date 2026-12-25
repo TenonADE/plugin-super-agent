@@ -57,7 +57,7 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
     const from = modes[ask.parentMode], to = modes[ask.requestedMode];
     need(d, {
       id: `permission/${d.parentSessionId}/${d.id}`,
-      title: { zh: `是否允许使用“${to.zh}”权限？派出它的任务是“${from.zh}”`, en: `Allow “${to.en}” permission? The task that started it has “${from.en}”` },
+      title: { zh: `是否允许使用“${to.zh}”权限？派出它的对话是“${from.zh}”`, en: `Allow “${to.en}” permission? The chat that started it has “${from.en}”` },
       // 其他电脑上的下级委派拿不到卡片，用委派 ID 定位。
       ...session(d.parentSessionId, peerOf(byChild(d.parentSessionId)), queue.card(d)?.id ?? d.id),
     });

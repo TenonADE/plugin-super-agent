@@ -4,7 +4,7 @@ Tenon 官方协调插件，界面上叫 Domo。可创建多个 Super Agent，各
 
 ## 使用
 
-随 daemon 提供的 Domo 默认关闭。在桌面侧栏点“启用 Domo”，选择负责的项目，发送第一条任务。之后可点“新建 Domo”，也可在会话设置中增减项目。命令行等效操作如下。
+随 daemon 提供的 Domo 默认关闭。在桌面侧栏点“启用 Domo”，选择负责的项目，发送第一条消息。之后可点“新建 Domo”，也可在 Domo 设置中增减项目。命令行等效操作如下。
 
 ```sh
 tenon plugin enable super-agent
@@ -43,7 +43,7 @@ pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 ## 任务面板
 
-在桌面端打开一个 Domo，点标题栏的“任务面板”。只显示这个 Domo 的内容，状态变化时自动更新，其他任务里不出现。命令行用 `tenon plugin view super-agent board --session "$ROOT"` 查看。
+在桌面端打开一个 Domo，点标题栏的“任务面板”。只显示这个 Domo 的内容，状态变化时自动更新，其他对话里不出现。命令行用 `tenon plugin view super-agent board --session "$ROOT"` 查看。
 
 - **等你决定**：待授权的委派、等用户处理的审批和提问、子任务摘要里的 `decision`，以及 `task` 的 `decision`。上级正在判断的本机审批不列。摘要里的 `decision` 在这个任务之后有新版本或结束时消失。面板标签显示数量。点审批或提问会选中对应卡片。连不上目标电脑时，缓存的请求不计入数量，重连后再核实。
 - **进行中**：账本里没结束的任务和没有记账的直属委派，写明状态、电脑、项目、助手、最近一次摘要和更新时间。一个任务同时派出几件时各占一行，返工后只列新派出的和仍在进行的。

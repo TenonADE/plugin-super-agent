@@ -35,7 +35,7 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
     }
     case "view.get": {
       const root = roots.get(request.params.context.sessionId ?? "");
-      if (!root) return { content: { type: "list", items: [], empty: { zh: "这个任务不是 Domo", en: "This task is not a Domo" } } };
+      if (!root) return { content: { type: "list", items: [], empty: { zh: "这个对话不是 Domo", en: "This chat is not a Domo" } } };
       await root.refresh();
       return { content: board(root) };
     }

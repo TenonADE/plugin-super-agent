@@ -2,8 +2,8 @@
   "id": "super-agent",
   "name": "Domo",
   "description": {
-    "zh": "让一个任务持续管理多个项目：派活、跟进、核对结果。",
-    "en": "Let one task manage several projects: delegate work, follow up and review results."
+    "zh": "让一个对话持续管理多个项目：派活、跟进、核对结果。",
+    "en": "Let one chat manage several projects: delegate work, follow up and review results."
   },
   "version": "0.1.0",
   "api": 1,
