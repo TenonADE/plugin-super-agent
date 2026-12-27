@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { decodePluginRpc, type PluginRpcId, type PluginRpcRequest, type PluginRpcResult } from "@tenonade/protocol/plugin-rpc";
+import { decodePluginRpc, type PluginRpcId, type PluginRpcRequest, type PluginRpcResult, type SessionBound } from "@tenonade/protocol/plugin-rpc";
 import { board } from "./board.ts";
 import { Root } from "./root.ts";
 import { host, receive, send } from "./rpc.ts";
@@ -8,7 +8,13 @@ let dataDir: string;
 const roots = new Map<string, Root>();
 const active = new Map<PluginRpcId, AbortController>();
 
-function bind(binding: Root["binding"]) {
+function bind(binding: SessionBound["params"]) {
+  if (binding.topicOf) {
+    const root = roots.get(binding.topicOf);
+    if (!root) throw new Error("Main session is not bound");
+    root.addTopic(binding.sessionId);
+    return;
+  }
   roots.get(binding.sessionId)?.close();
   roots.set(binding.sessionId, new Root(host, dataDir, binding));
 }

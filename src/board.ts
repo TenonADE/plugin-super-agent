@@ -1,6 +1,8 @@
 // 任务面板：一位总管的“等你决定”“进行中”和“已结束”。只填 ID，电脑、项目和 Agent 的名称由客户端显示。
 import { clipText, type Delegation, type DelegationPermissionMode } from "@tenonade/protocol";
 import type { LocalizedText, PluginListView, PluginViewItem } from "@tenonade/protocol/plugin-rpc";
+import type { Ledger } from "./ledger.ts";
+import type { Queue } from "./queue.ts";
 import type { Root } from "./root.ts";
 
 const FINISHED_LIMIT = 50;
@@ -28,15 +30,14 @@ const pendingText = (kind: string): LocalizedText => kind === "approval" ? { zh:
 
 const line = (text: string) => clipText(text.trim().split("\n", 1)[0].replaceAll("`", ""), 200);
 
-export function board({ binding: { sessionId: root }, queue, ledger }: Root): PluginListView {
+function rows(root: string, queue: Queue, ledger?: Ledger) {
   const delegations = queue.delegations();
-  const latest = ledger.latest();
   const needs: PluginViewItem[] = [];
   // 有事等用户的直属委派，包括它的下级在等。
   const waiting = new Set<string>();
 
   const name = (d: Delegation) => line(queue.card(d)?.task ?? "") || undefined;
-  const label = (d: Delegation) => ledger.owner(queue.branch(root, d) ?? "")?.title ?? name(d);
+  const label = (d: Delegation) => ledger?.owner(queue.branch(root, d) ?? "")?.title ?? name(d);
   const byChild = (sessionId: string) => delegations.find(d => d.childSessionId === sessionId);
   // 跨机委派的下级都在同一台目标机上。
   const peerOf = (d: Delegation | undefined): string | undefined => d && (d.targetPeerId ?? peerOf(byChild(d.parentSessionId)));
@@ -63,6 +64,8 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
     });
   }
   for (const [sessionId, dialogs] of queue.dialogs) {
+    // 话题本身的提问和审批留在话题内。
+    if (!ledger && sessionId === root) continue;
     for (const item of dialogs.values()) {
       if (item.type === "approval" && item.reviewingSession) continue;
       const prompt = line(item.prompt);
@@ -85,7 +88,7 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
   }
 
   const direct = delegations.filter(d => d.parentSessionId === root);
-  for (const d of direct) {
+  if (ledger) for (const d of direct) {
     const card = queue.card(d);
     const decision = card?.receipt?.summary?.decision;
     if (!decision || !["reported", "completed"].includes(d.state)) continue;
@@ -109,13 +112,14 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
       : offline ? { zh: "连不上这台电脑，重连后再核实是否需要你处理", en: "Can't reach this computer. Reconnect to check whether anything needs you." }
         : quota ? { zh: "额度用完了", en: "Usage limit reached" } : receipt?.reason ?? card?.reason;
     tasks.push({
-      id: "delegation/" + d.id, title, detail: detail || undefined, ...status[state], ...place(d),
+      id: ledger ? "delegation/" + d.id : `topic/${root}/delegation/${d.id}`,
+      title, detail: detail || undefined, ...status[state], ...place(d),
       group: state === "done" || state === "cancelled" ? "finished" : "tasks",
       updatedAt: Math.max(version?.at ?? 0, card?.startedAt ?? 0, card?.endedAt ?? 0) || undefined,
       ...(d.childSessionId ? session(d.childSessionId, d.targetPeerId) : session(root)),
     });
   };
-  for (const version of latest.values()) {
+  if (ledger) for (const version of ledger.latest().values()) {
     const { taskId, title, closed, decision, at } = version;
     if (decision && !closed) {
       needs.push({ id: "task/" + taskId, title: decision, detail: title, updatedAt: at, group: "needs", tone: "waiting", ...session(root) });
@@ -131,8 +135,17 @@ export function board({ binding: { sessionId: root }, queue, ledger }: Root): Pl
         group: closed ? "finished" : "tasks", updatedAt: at, ...session(root) });
     }
   }
-  for (const d of direct) if (!ledger.owner(d.id)) row(d, name(d) ?? { zh: "未命名任务", en: "Untitled task" });
+  for (const d of direct) if (!ledger?.owner(d.id)) row(d, name(d) ?? { zh: "未命名任务", en: "Untitled task" });
+  return { needs, tasks };
+}
 
+export function board({ binding, queue, ledger, topics }: Root): PluginListView {
+  const { needs, tasks } = rows(binding.sessionId, queue, ledger);
+  for (const [id, topic] of topics) {
+    const items = rows(id, topic);
+    needs.push(...items.needs);
+    tasks.push(...items.tasks);
+  }
   tasks.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   const finished = tasks.filter(item => item.group === "finished").slice(0, FINISHED_LIMIT);
   return {
