@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import type { Delegation, DelegationItem, SessionEvent, SessionItem, Snapshot } from "@tenonade/protocol";
+import type { ApprovalItem, Delegation, DelegationItem, SessionEvent, SessionItem, Snapshot } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
 import { board } from "../src/board.ts";
 import { Ledger } from "../src/ledger.ts";
@@ -77,7 +77,7 @@ async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), i
       } satisfies Snapshot;
       if (cmd.type === "GetDelegationTree") return {
         type: "DelegationTree", rootSessionId: sessionId, rootDeviceId: "local", rootRuntimeId: "r",
-        delegations: [...root.queue.cards.values()].map(c => c.delegation),
+        delegations: [...(sessionId === id ? root.queue : root.topics.get(sessionId)!).cards.values()].map(c => c.delegation),
       };
       return new Promise<unknown>((resolve, reject) => {
         streams.set(sessionId, event => resolve({ type: "StreamData", event }));
@@ -278,7 +278,7 @@ test("换上下文时带最新一版的要求，过长时截断并注明怎么�
   assert.match(more, /taskId/);
 });
 
-const approval = (id: string, reviewingSession?: string): SessionItem => ({ type: "approval", id, turnId: "t", parentItemId: "p", status: "pending",
+const approval = (id: string, reviewingSession?: string): ApprovalItem => ({ type: "approval", id, turnId: "t", parentItemId: "p", status: "pending",
   prompt: "运行 `pnpm migrate`", options: ["allowOnce", "deny"], startedAt: 5, reviewingSession });
 
 /** 面板里一段的各行：标题、状态、说明。 */
@@ -305,6 +305,112 @@ test("两个总管共用数据目录，任务面板各看各的，状态变化�
   assert.deepEqual([first.changed, second.changed], [["root"], []]);
   await first.root.refresh();
   assert.deepEqual(section(first.root, "tasks").map(row => row[1]), ["出错"]);
+});
+
+test("主对话和两个话题的同名委派各自显示，已归档话题的任务也能从快照恢复", async t => {
+  const { root, snapshots, emit, changed } = await setup(t, [card("a", "running")]);
+  await root.task({ op: "upsert", title: "主任务", delegationIds: ["a"] });
+  snapshots.set("archived", [{ ...card("a", "completed", "archived", "old"), task: "旧任务" }]);
+  root.addTopic("archived");
+  root.addTopic("topic");
+  await setImmediate();
+  await root.refresh();
+  changed.length = 0;
+  await emit({ type: "ItemAdded", sessionId: "topic", seq: 2,
+    item: { ...card("a", "running", "topic", "new"), task: "新任务" } });
+  assert.deepEqual([...new Set(changed)], ["root"]);
+  await root.refresh();
+  const { items } = board(root);
+  assert.equal(new Set(items.map(i => i.id)).size, 3);
+  assert.equal(items[0].id, "delegation/a");
+  assert.deepEqual(items.map(i => [i.title, i.group, i.link?.type === "session" && i.link.sessionId]), [
+    ["主任务", "tasks", "child-a"], ["新任务", "tasks", "new"], ["旧任务", "finished", "old"],
+  ]);
+});
+
+test("话题任务的授权回到话题，提问和审批打开任务卡片，处理后移出等你决定", async t => {
+  const { root, snapshots, emit } = await setup(t, [card("a", "running")]);
+  const ask = card("a", "queued", "topic");
+  delete ask.delegation.childSessionId;
+  ask.delegation.permissionRequest = { parentMode: "auto", requestedMode: "full-access", harness: "pi" };
+  snapshots.set("topic", [ask, approval("own"), {
+    type: "subagent", id: "native", turnId: "t", status: "running", childSessionId: "explore", task: "话题内探索",
+  }]);
+  snapshots.set("explore", [approval("native-approval")]);
+  root.addTopic("topic");
+  await setImmediate();
+  await root.refresh();
+  assert.deepEqual(board(root).items.map(({ group, link }) => link?.type === "session" && [group, link.sessionId, link.itemId]), [
+    ["needs", "topic", ask.id], ["tasks", "child-a", undefined], ["tasks", "topic", undefined],
+  ]);
+  assert.deepEqual(section(root, "tasks").map(row => row[1]), ["进行中", "等你"]);
+  await emit({ type: "ItemUpdated", sessionId: "topic", seq: 2, item: card("a", "running", "topic", "work") });
+  await root.refresh();
+  assert.equal(board(root).badge, undefined);
+  const question = { type: "question", id: "q", turnId: "t", parentItemId: "p", status: "pending",
+    prompt: "确认？", options: [], multiSelect: false, allowFreeText: true, secret: false } satisfies SessionItem;
+  const action = approval("ap");
+  await emit({ type: "ItemAdded", sessionId: "work", seq: 2, item: question });
+  await emit({ type: "ItemAdded", sessionId: "work", seq: 3, item: action });
+  assert.equal(board(root).badge, "2");
+  assert.deepEqual(board(root).items.filter(i => i.group === "needs").map(i => i.link), [
+    { type: "session", sessionId: "work", peerId: undefined, itemId: "q" },
+    { type: "session", sessionId: "work", peerId: undefined, itemId: "ap" },
+  ]);
+  await emit({ type: "ItemUpdated", sessionId: "work", seq: 4, item: { ...question, status: "answered" } });
+  assert.equal(board(root).badge, "1");
+  await emit({ type: "ItemUpdated", sessionId: "work", seq: 5, item: { ...action, status: "answered" } });
+  assert.equal(board(root).badge, undefined);
+});
+
+test("话题任务失败、失联和交回结果只更新面板，不唤醒主对话或改变模型看到的任务", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { root, snapshots, emit, messages } = await setup(t, [card("a", "running")]);
+  await root.task({ op: "upsert", title: "主任务", delegationIds: ["a"] });
+  const list = await root.task({ op: "list" });
+  const context = await root.context(4000);
+  snapshots.set("topic", [card("a", "unknown", "topic", "work")]);
+  root.addTopic("topic");
+  await setImmediate();
+  t.mock.timers.tick(60_000);
+  await emit({ type: "TurnEnded", sessionId: "work", seq: 2, status: "failed", turnId: "t", error: { kind: "overloaded" } });
+  await emit({ type: "ItemUpdated", sessionId: "topic", seq: 2, item: card("a", "failed", "topic", "work") });
+  await emit({ type: "ItemUpdated", sessionId: "topic", seq: 3, item: card("a", "unknown", "topic", "work") });
+  t.mock.timers.tick(60_000);
+  assert.equal(await root.task({ op: "list" }), list);
+  const done = card("a", "completed", "topic", "work");
+  done.receipt = { turnId: "t", revision: 1, status: "completed", text: "话题结果" };
+  await emit({ type: "ItemUpdated", sessionId: "topic", seq: 4, item: done });
+  await root.refresh();
+  assert.equal(section(root, "finished").length, 1);
+  assert.deepEqual(messages, []);
+  assert.deepEqual(root.ledger.versions[0].receipts, []);
+  assert.equal(await root.task({ op: "list" }), list);
+  assert.deepEqual(await root.context(4000), context);
+});
+
+test("话题重复绑定和刷新只订阅一次，解绑后停止读取", async t => {
+  const { root, snapshots, commands, fail, path } = await setup(t);
+  snapshots.set("topic", [card("a", "running", "topic")]);
+  root.addTopic("topic");
+  root.addTopic("topic");
+  await setImmediate();
+  await root.refresh();
+  await root.refresh();
+  assert.deepEqual(commands.filter(c => c.type === "Subscribe").map(c => c.sessionId), ["root", "topic", "child-a"]);
+  assert.equal(board(root).items.length, 1);
+  await fail("topic", "Session outside plugin scope");
+  assert.equal(root.stop.signal.aborted, true);
+
+  const rebound = await setup(t, [], path);
+  rebound.snapshots.set("topic", snapshots.get("topic")!);
+  rebound.snapshots.set("child-a", [approval("ap")]);
+  rebound.root.addTopic("topic");
+  rebound.root.addTopic("topic");
+  await setImmediate();
+  await rebound.root.refresh();
+  assert.deepEqual(rebound.commands.filter(c => c.type === "Subscribe").map(c => c.sessionId), ["root", "topic", "child-a"]);
+  assert.deepEqual(board(rebound.root).items.map(i => i.group), ["needs", "tasks"]);
 });
 
 test("任务面板列出各种等用户的事，点开到能处理的会话，上级判断中的审批不算", async t => {
