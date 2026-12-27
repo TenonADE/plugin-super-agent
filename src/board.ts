@@ -1,4 +1,4 @@
-// 任务面板：一位总管的“等你决定”“进行中”和“已结束”。只填 ID，电脑、项目和助手的名称由客户端显示。
+// 任务面板：一位总管的“等你决定”“进行中”和“已结束”。只填 ID，电脑、项目和 Agent 的名称由客户端显示。
 import { clipText, type Delegation, type DelegationPermissionMode } from "@tenonade/protocol";
 import type { LocalizedText, PluginListView, PluginViewItem } from "@tenonade/protocol/plugin-rpc";
 import type { Root } from "./root.ts";
@@ -17,9 +17,9 @@ const status = {
 const modes: Record<DelegationPermissionMode, { zh: string; en: string }> = {
   "approval-required": { zh: "每一步都问我", en: "Ask me every time" },
   "auto-accept-edits": { zh: "改文件不用问", en: "Edit files freely" },
-  auto: { zh: "让助手自己判断", en: "Let the assistant decide" },
+  auto: { zh: "让 Agent 自己判断", en: "Let the agent decide" },
   "full-access": { zh: "完全放手", en: "Hands off" },
-  "runtime-default": { zh: "跟随助手", en: "Follow assistant" },
+  "runtime-default": { zh: "跟随 Agent", en: "Follow agent" },
 };
 
 const pendingText = (kind: string): LocalizedText => kind === "approval" ? { zh: "有一项操作等你批准", en: "An action needs your approval" }
