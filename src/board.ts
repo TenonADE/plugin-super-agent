@@ -17,10 +17,10 @@ const status = {
 } satisfies Record<string, Pick<PluginViewItem, "status" | "tone">>;
 
 const modes: Record<DelegationPermissionMode, { zh: string; en: string }> = {
-  "approval-required": { zh: "每一步都问我", en: "Ask me every time" },
-  "auto-accept-edits": { zh: "改文件不用问", en: "Edit files freely" },
-  auto: { zh: "让 Agent 自己判断", en: "Let the agent decide" },
-  "full-access": { zh: "完全放手", en: "Hands off" },
+  "approval-required": { zh: "编辑前询问", en: "Ask before edits" },
+  "auto-accept-edits": { zh: "接受编辑", en: "Accept edits" },
+  auto: { zh: "自动", en: "Auto" },
+  "full-access": { zh: "完全访问", en: "Full access" },
   "runtime-default": { zh: "跟随 Agent", en: "Follow agent" },
 };
 
