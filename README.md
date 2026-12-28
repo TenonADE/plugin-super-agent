@@ -1,13 +1,12 @@
 # plugin-super-agent
 
-Tenon 官方协调插件，界面上叫 Domo。可创建多个 Super Agent，各自管理一个或多个项目。不同 Super Agent 可以负责相同项目。每个根会话独立记账、收取回执、核对结果。
+Tenon 官方协调插件，界面上叫 Domo。可创建多个 Super Agent，各自选择负责的项目。不同 Super Agent 可以负责相同项目。每个根会话独立记账、收取回执、核对结果。
 
 ## 使用
 
-随 daemon 提供的 Domo 默认关闭。在桌面侧栏点“启用 Domo”，选择负责的项目，发送第一条消息。之后可点“新建 Domo”，也可在 Domo 设置中增减项目。命令行等效操作如下。
+Domo 是随 daemon 提供的内置插件，始终开启，不能关闭。普通对话不增加注入。在桌面侧栏点 Domo 右侧的“+”或“新建你的第一个 Domo”，也可在命令面板选“新建 Domo”。填写名称，可选负责的项目，点“创建”后进入空对话。之后可以在 Domo 设置中增减项目。命令行示例：
 
 ```sh
-tenon plugin enable super-agent
 tenon session create --runtime "$RUNTIME" --title "发布检查" --managed-project "$APP" --managed-project "$API"
 tenon session plugins "$ROOT" --managed-project "$API" --managed-project "$DOCS"
 ```
@@ -29,7 +28,7 @@ pnpm install
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。在根会话设置中绑定插件并开启委派工具。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 515 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
+完整发行包由 daemon 的 `pnpm build:bundled` 组装。独立开发时，仅在未内置同名插件的 daemon 上用 `tenon plugin install ./package` 安装。安装目录只含清单和单文件入口 `dist/main.mjs`。独立安装后先执行 `tenon plugin enable super-agent`，再创建 Domo。可用 `tenon injections <sessionId>` 查看估算注入量。未启用或未绑定时无注入。清单里的说明约 515 tokens，由 daemon 放进系统提示，不支持的 harness 随首条消息发送。插件给模型的说明、工具定义和提醒使用英文，用户任务原文照转。
 
 ## 任务与提醒
 
