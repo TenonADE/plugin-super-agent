@@ -10,6 +10,8 @@ const FINISHED_LIMIT = 50;
 const status = {
   you: { status: { zh: "等你", en: "Needs you" }, tone: "waiting" },
   agent: { status: { zh: "等 Domo", en: "With Domo" } },
+  domo: { status: { zh: "Domo 在处理", en: "Domo is on it" }, tone: "running" },
+  returned: { status: { zh: "已交回", en: "Handed back" } },
   running: { status: { zh: "进行中", en: "In progress" }, tone: "running" },
   error: { status: { zh: "出错", en: "Error" }, tone: "error" },
   done: { status: { zh: "完成", en: "Done" }, tone: "success" },
@@ -30,7 +32,7 @@ const pendingText = (kind: string): LocalizedText => kind === "approval" ? { zh:
 
 const line = (text: string) => clipText(text.trim().split("\n", 1)[0].replaceAll("`", ""), 200);
 
-function rows(root: string, queue: Queue, ledger?: Ledger) {
+function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
   const delegations = queue.delegations();
   const needs: PluginViewItem[] = [];
   // 有事等用户的直属委派，包括它的下级在等。
@@ -98,6 +100,7 @@ function rows(root: string, queue: Queue, ledger?: Ledger) {
   }
 
   const tasks: PluginViewItem[] = [];
+  const handoff = busy ? "domo" : "returned";
   const row = (d: Delegation, title: LocalizedText, version?: { closed: boolean; at: number; decision?: string }) => {
     const card = queue.card(d);
     const receipt = card?.receipt;
@@ -105,17 +108,24 @@ function rows(root: string, queue: Queue, ledger?: Ledger) {
     const state = d.state === "cancelled" ? "cancelled" : version?.closed ? "done"
       : waiting.has(d.id) || version?.decision ? "you"
         : d.state === "failed" || offline ? "error"
-          : d.state === "completed" || d.state === "reported" ? version ? "agent" : "done"
+          : d.state === "completed" || d.state === "reported" ? version ? handoff : "done"
             : d.state === "awaiting_input" ? "agent" : "running";
+    const item = {
+      id: ledger ? "delegation/" + d.id : `topic/${root}/delegation/${d.id}`,
+      title, ...status[state],
+      updatedAt: Math.max(version?.at ?? 0, card?.startedAt ?? 0, card?.endedAt ?? 0) || undefined,
+    };
+    if (state === "domo") {
+      tasks.push({ ...item, group: "tasks", ...session(root) });
+      return;
+    }
     const quota = d.childSessionId && queue.failures.get(d.childSessionId)?.kind === "quota_exhausted";
     const detail = state !== "error" ? receipt?.summary && line(receipt.summary.text)
       : offline ? { zh: "连不上这台电脑，重连后再核实是否需要你处理", en: "Can't reach this computer. Reconnect to check whether anything needs you." }
         : quota ? { zh: "额度用完了", en: "Usage limit reached" } : receipt?.reason ?? card?.reason;
     tasks.push({
-      id: ledger ? "delegation/" + d.id : `topic/${root}/delegation/${d.id}`,
-      title, detail: detail || undefined, ...status[state], ...place(d),
-      group: state === "done" || state === "cancelled" ? "finished" : "tasks",
-      updatedAt: Math.max(version?.at ?? 0, card?.startedAt ?? 0, card?.endedAt ?? 0) || undefined,
+      ...item, detail: detail || undefined, ...place(d),
+      group: state === "done" || state === "cancelled" || state === "returned" ? "finished" : "tasks",
       ...(d.childSessionId ? session(d.childSessionId, d.targetPeerId) : session(root)),
     });
   };
@@ -131,16 +141,17 @@ function rows(root: string, queue: Queue, ledger?: Ledger) {
       (waiting.has(d.id) || ["queued", "accepted", "running", "awaiting_input"].includes(d.state))));
     for (const d of shown) row(d, shown.length > 1 ? [title, name(d)].filter(Boolean).join(" · ") : title, version);
     if (!shown.length) {
-      tasks.push({ id: "task/" + taskId, title, ...status[closed ? "done" : decision ? "you" : "agent"],
-        group: closed ? "finished" : "tasks", updatedAt: at, ...session(root) });
+      const state = closed ? "done" : decision ? "you" : handoff;
+      tasks.push({ id: "task/" + taskId, title, ...status[state],
+        group: closed || state === "returned" ? "finished" : "tasks", updatedAt: at, ...session(root) });
     }
   }
   for (const d of direct) if (!ledger?.owner(d.id)) row(d, name(d) ?? { zh: "未命名任务", en: "Untitled task" });
   return { needs, tasks };
 }
 
-export function board({ binding, queue, ledger, topics }: Root): PluginListView {
-  const { needs, tasks } = rows(binding.sessionId, queue, ledger);
+export function board({ binding, queue, ledger, topics, busy }: Root): PluginListView {
+  const { needs, tasks } = rows(binding.sessionId, queue, ledger, busy);
   for (const [id, topic] of topics) {
     const items = rows(id, topic);
     needs.push(...items.needs);

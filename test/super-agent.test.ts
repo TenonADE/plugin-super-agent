@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import type { ApprovalItem, Delegation, DelegationItem, SessionEvent, SessionItem, Snapshot } from "@tenonade/protocol";
+import type { ApprovalItem, Delegation, DelegationItem, Session, SessionEvent, SessionItem, Snapshot, Turn } from "@tenonade/protocol";
 import { decodePluginManifest } from "@tenonade/protocol/plugin-manifest";
 import { board } from "../src/board.ts";
 import { Ledger } from "../src/ledger.ts";
@@ -60,6 +60,7 @@ test("修订和结束都要核对版本，历史委派不可改挂，重启后�
 
 async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), id = "root", tooLong = false) {
   const messages: (string | undefined)[][] = [];
+  const entities: Snapshot["entities"] = [];
   const snapshots = new Map<string, SessionItem[]>([[id, items]]);
   const streams = new Map<string, (event: SessionEvent) => void>();
   const failures = new Map<string, (error: Error) => void>();
@@ -73,7 +74,7 @@ async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), i
       const { sessionId } = cmd;
       if (cmd.type === "GetSnapshot" && tooLong) throw new Error("Snapshot exceeds 1 MiB");
       if (cmd.type === "GetSnapshot") return {
-        type: "Snapshot", sessionId, cursor: 1, entities: [], items: snapshots.get(sessionId) ?? [],
+        type: "Snapshot", sessionId, cursor: 1, entities: sessionId === id ? entities : [], items: snapshots.get(sessionId) ?? [],
       } satisfies Snapshot;
       if (cmd.type === "GetDelegationTree") return {
         type: "DelegationTree", rootSessionId: sessionId, rootDeviceId: "local", rootRuntimeId: "r",
@@ -99,7 +100,7 @@ async function setup(t: TestContext, items: SessionItem[] = [], path = dir(t), i
     failures.get(sessionId)!(new Error(message));
     await setImmediate();
   }
-  return { root, messages, snapshots, commands, changed, emit, fail, path };
+  return { root, messages, snapshots, entities, commands, changed, emit, fail, path };
 }
 
 test("迟到、分帧和重复回执归旧版本，下级同名委派不串账", async t => {
@@ -287,6 +288,89 @@ function section(root: Root, group: string) {
     [title, status, detail].map(text => typeof text === "object" ? text.zh : text));
 }
 
+const turn: Turn = { type: "Turn", id: "follow", runId: "run", text: "", config: {}, status: "running" };
+const session: Session = { type: "Session", id: "root", projectId: "p", runtimeId: "r", kind: "main",
+  readOnly: false, canDelegate: true, config: {} };
+
+test("搭档交回后跟随 Domo 开工和停下，保留台账与模型待办", async t => {
+  const review = card("review", "completed");
+  review.receipt = { turnId: "check", revision: 1, status: "completed", text: "",
+    summary: { submitted: true, text: "审查通过" } };
+  Object.assign(review.delegation, { targetPeerId: "peer", deviceId: "other" });
+  const { root, emit, changed } = await setup(t, [review]);
+  await root.task({ op: "upsert", title: "登录", taskId: "x", delegationIds: ["review"] });
+  const list = await root.task({ op: "list" });
+  assert.deepEqual(section(root, "tasks"), []);
+  const [idle] = board(root).items;
+  assert.equal(idle.group, "finished");
+  assert.deepEqual(idle.status, { zh: "已交回", en: "Handed back" });
+  assert.equal(idle.detail, "审查通过");
+  assert.deepEqual(idle.link, { type: "session", sessionId: "child-review", peerId: "peer", itemId: undefined });
+  assert.equal(idle.place?.runtimeId, "r");
+
+  changed.length = 0;
+  await emit({ type: "TurnStarted", sessionId: "root", seq: 2, turn });
+  const [busy] = board(root).items;
+  assert.equal(busy.group, "tasks");
+  assert.deepEqual(busy.status, { zh: "Domo 在处理", en: "Domo is on it" });
+  assert.equal(busy.tone, "running");
+  assert.deepEqual(busy.link, { type: "session", sessionId: "root", peerId: undefined, itemId: undefined });
+  assert.equal(busy.detail, undefined);
+  assert.equal(busy.place, undefined);
+  await emit({ type: "TurnEnded", sessionId: "root", seq: 3, turnId: turn.id, status: "completed" });
+  assert.deepEqual(changed, ["root", "root"]);
+  assert.deepEqual(board(root).items, [idle]);
+  assert.equal(await root.task({ op: "list" }), list);
+  await emit({ type: "ItemAdded", sessionId: "root", seq: 4, item: card("next", "running") });
+  await root.task({ op: "upsert", taskId: "x", expectedVersion: 1, delegationIds: ["next"] });
+  await root.refresh();
+  assert.deepEqual(section(root, "tasks"), [["登录", "进行中", undefined]]);
+  assert.deepEqual(section(root, "finished"), []);
+});
+
+test("无委派的任务从快照恢复后台工作和当前轮次，仍优先等用户决定", async t => {
+  const { root, entities, emit } = await setup(t);
+  await root.task({ op: "upsert", title: "整理" });
+  await root.task({ op: "upsert", title: "发布", decision: "发布吗？" });
+  entities.push({ ...session, background: true });
+  await emit({ type: "SnapshotRequired", sessionId: "root", seq: 2 });
+  assert.deepEqual(section(root, "tasks").sort(), [["发布", "等你", undefined], ["整理", "Domo 在处理", undefined]]);
+  assert.equal(board(root).badge, "1");
+  await emit({ type: "SessionUpdated", sessionId: "root", seq: 3, session });
+  assert.deepEqual(section(root, "finished"), [["整理", "已交回", undefined]]);
+  entities.splice(0, 1, session, turn);
+  await emit({ type: "SnapshotRequired", sessionId: "root", seq: 4 });
+  assert.deepEqual(section(root, "finished"), []);
+});
+
+test("从头重放时只跟踪主对话的轮次和后台工作", async t => {
+  const { root, emit, changed } = await setup(t, [], dir(t), "root", true);
+  await root.task({ op: "upsert", title: "登录", delegationIds: ["review"] });
+  await emit({ type: "ItemAdded", sessionId: "root", seq: 1, item: card("review", "reported") });
+  await emit({ type: "TurnStarted", sessionId: "root", seq: 2, turn });
+  assert.deepEqual(section(root, "tasks"), [["登录", "Domo 在处理", undefined]]);
+  await emit({ type: "SessionUpdated", sessionId: "root", seq: 3, session: { ...session, background: true } });
+  await emit({ type: "TurnEnded", sessionId: "root", seq: 4, turnId: turn.id, status: "completed" });
+  assert.deepEqual(section(root, "tasks"), [["登录", "Domo 在处理", undefined]]);
+  await emit({ type: "TurnStarted", sessionId: "child-review", seq: 1, turn });
+  changed.length = 0;
+  await emit({ type: "SessionUpdated", sessionId: "root", seq: 5, session });
+  assert.deepEqual(changed, ["root"]);
+  assert.deepEqual(section(root, "finished"), [["登录", "已交回", undefined]]);
+});
+
+test("话题或主对话开工时，已完成的话题委派和未记账的委派仍显示完成", async t => {
+  const { root, snapshots, emit } = await setup(t, [card("loose", "completed")]);
+  snapshots.set("topic", [card("review", "completed", "topic")]);
+  root.addTopic("topic");
+  await setImmediate();
+  await root.refresh();
+  await emit({ type: "TurnStarted", sessionId: "topic", seq: 2, turn });
+  await emit({ type: "TurnStarted", sessionId: "root", seq: 2, turn });
+  assert.deepEqual(section(root, "tasks"), []);
+  assert.deepEqual(section(root, "finished"), [["loose", "完成", undefined], ["review", "完成", undefined]]);
+});
+
 test("两个总管共用数据目录，任务面板各看各的，状态变化只通知自己", async t => {
   const first = await setup(t, [card("a", "running")]);
   const other = card("b", "completed", "other");
@@ -466,7 +550,8 @@ test("总管留给用户的决定在下一次修订后消失，结束的任务�
   await root.refresh();
   assert.deepEqual(section(root, "needs"), [["用短信还是邮箱？", undefined, "登录"]]);
   assert.match(await root.task({ op: "list" }), /用短信还是邮箱/);
-  assert.deepEqual(section(root, "tasks").sort(), [["发布说明", "等 Domo", undefined], ["登录", "等你", undefined]]);
+  assert.deepEqual(section(root, "tasks"), [["登录", "等你", undefined]]);
+  assert.deepEqual(section(root, "finished")[0], ["发布说明", "已交回", undefined]);
   await root.task({ op: "upsert", taskId: "x", expectedVersion: 2 });
   await root.task({ op: "close", taskId: "y", expectedVersion: 1 });
   assert.deepEqual(section(root, "needs"), []);
