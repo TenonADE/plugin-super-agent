@@ -24,6 +24,8 @@ export class Root {
   readonly topics = new Map<string, Queue>();
   readonly stop = new AbortController();
   readonly watching = new Set<string>();
+  private running = false;
+  private background = false;
   private readonly unknown = new Map<string, NodeJS.Timeout>();
 
   constructor(host: Host, dataDir: string, binding: Pick<SessionBound["params"], "sessionId">) {
@@ -38,6 +40,10 @@ export class Root {
     const queue = new Queue();
     this.topics.set(sessionId, queue);
     void this.watch(sessionId, queue);
+  }
+
+  get busy() {
+    return this.running || this.background;
   }
 
   private changed() {
@@ -82,11 +88,15 @@ export class Root {
     const { signal } = this.stop;
     while (!signal.aborted) try {
       const since = Date.now();
-      const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal).catch((error: Error) => {
+      const snap = await this.host.read({ type: "GetSnapshot", sessionId }, signal).catch((error: Error): Snapshot => {
         // 历史太长时没有快照，从头重放事件。
         if (!error.message.includes("exceeds 1 MiB")) throw error;
-        return { type: "Snapshot", sessionId, cursor: 0, entities: [], items: [] } satisfies Snapshot;
+        return { type: "Snapshot", sessionId, cursor: 0, entities: [], items: [] };
       });
+      if (sessionId === this.binding.sessionId) {
+        this.running = snap.entities.findLast(e => e.type === "Turn")?.status === "running";
+        this.background = !!snap.entities.find(e => e.type === "Session")?.background;
+      }
       queue.snapshot(snap);
       for (const item of snap.items) {
         this.follow(sessionId, item, queue);
@@ -163,7 +173,13 @@ export class Root {
       if (queue === this.queue && item.type === "delegation") this.checkUnknown(item);
       this.follow(event.sessionId, item, queue);
     }
-    if (queue.event(event)) this.changed();
+    const busy = this.busy;
+    if (event.sessionId === this.binding.sessionId) {
+      if (event.type === "TurnStarted") this.running = true;
+      if (event.type === "TurnEnded") this.running = false;
+      if (event.type === "SessionCreated" || event.type === "SessionUpdated") this.background = !!event.session.background;
+    }
+    if (queue.event(event) || busy !== this.busy) this.changed();
   }
 
   // 换上下文时带上未完成的任务，最近改过的在前。要求最多占一半，给其他任务和委派摘要留位置。
