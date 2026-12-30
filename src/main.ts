@@ -45,6 +45,13 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
       await root.refresh();
       return { content: board(root) };
     }
+    case "action.invoke": {
+      const { actionId, itemId, context } = request.params;
+      const root = roots.get(context.sessionId ?? "");
+      if (!root || actionId !== "cancel" || !itemId?.startsWith("task/")) throw new Error("Unknown action");
+      root.cancel(itemId.slice("task/".length));
+      return { type: "PluginActionResult", text: "" };
+    }
     case "shutdown":
       for (const root of roots.values()) root.close();
       return null;
