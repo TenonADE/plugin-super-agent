@@ -194,7 +194,7 @@ export class Root {
     const { sessionId } = this.binding;
     const recency = (taskId: string) => this.ledger.versions.findLastIndex(v => v.taskId === taskId);
     const rank = (task: { decision?: string; delegations: unknown[] }) => task.decision ? 0 : task.delegations.length ? 2 : 1;
-    const open = this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []).flatMap(task => "delegations" in task ? [task] : [])
+    const open = this.ledger.overview(this.queue.tree?.delegations ?? []).flatMap(task => "delegations" in task ? [task] : [])
       .sort((a, b) => rank(a) - rank(b) || recency(b.taskId) - recency(a.taskId));
     const share = Math.floor(maxTokens / 2 / Math.max(1, open.length));
     const endedAt = (id: string) => [...this.queue.cards.values()]
@@ -229,7 +229,7 @@ export class Root {
       if (taskId) return JSON.stringify({ versions: this.ledger.versions.filter(v => v.taskId === taskId) });
       const { sessionId } = this.binding;
       return JSON.stringify({
-        tasks: this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []),
+        tasks: this.ledger.overview(this.queue.tree?.delegations ?? []),
         attention: this.queue.rows(sessionId, this.ledger).sort((a, b) => a.rank - b.rank),
       });
     }

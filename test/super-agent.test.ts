@@ -626,6 +626,22 @@ test("搭档交回的待决定，Domo 只改要求时接着留", async t => {
   assert.deepEqual(section(root, "needs"), [["要不要发布？", undefined, "登录"]]);
 });
 
+test("修订时只保留直属委派最新回执的待决定，不拿旧问题和下级的问题", t => {
+  const ledger = new Ledger(dir(t), "root");
+  const [{ taskId }] = ledger.add([{ title: "登录", delegationIds: ["a"] }]);
+  const direct = card("a", "completed").delegation;
+  const nested = card("a", "completed", "child-a").delegation;
+  const submit = (d: Delegation, revision: number, decision?: string) => ledger.receive("a", d, {
+    turnId: "t" + revision, revision, status: "completed", text: "",
+    summary: { submitted: true, text: "已交回", decision },
+  });
+  submit(direct, 2);
+  submit(direct, 1, "已解决的问题");
+  submit(nested, 3, "下级的问题");
+  const next = ledger.revise({ op: "update", taskId, expectedVersion: 1, request: "补充说明" });
+  assert.equal(next.decision, undefined);
+});
+
 test("一批里有一项不合格就整批不记", async t => {
   const { root } = await setup(t);
   await assert.rejects(root.task({ op: "add", tasks: [{ title: "甲" }, { title: " " }] }), /title or request/);
@@ -645,6 +661,42 @@ test("用户在面板上取消后显示已取消，并告诉 Domo，重复点不
   await assert.rejects(root.task({ op: "update", taskId, expectedVersion: 2 }), /already cancelled/);
 });
 
+test("搭档交回待决定事项时，只有已关联到账本的任务可以在面板取消", async t => {
+  const cards = ["a", "b"].map(id => {
+    const item = card(id, "completed");
+    item.receipt = { turnId: id, revision: 1, status: "completed", text: "",
+      summary: { submitted: true, text: "写完了", decision: "要不要发布？" } };
+    return item;
+  });
+  const { root, messages } = await setup(t, cards);
+  const taskId = await add(root, { title: "登录", delegationIds: ["a"] });
+  const [linked, loose] = board(root).items.filter(i => i.group === "needs");
+  assert.deepEqual(linked.actions, ["cancel"]);
+  assert.equal(loose.actions, undefined);
+  assert.equal(linked.id.split("/")[1], taskId);
+  root.cancel(taskId);
+  assert.equal(messages.length, 1);
+  assert.deepEqual(section(root, "finished"), [["登录", "已取消", "写完了"]]);
+  assert.equal(board(root).badge, "1");
+});
+
+test("话题只补结论时不重开已取消的任务，同名的新要求仍然记账", t => {
+  const path = dir(t);
+  const ledger = new Ledger(path, "root");
+  const result = (revision: number, requests: string[]) => ({ topicSessionId: "topic", revision,
+    tasks: requests.map(request => ({ title: "登录", request })) }) as TopicResultItem;
+  ledger.handBack(result(1, ["短信登录", "邮箱登录"]));
+  const { taskId } = ledger.versions[0];
+  ledger.revise({ op: "cancel", taskId, expectedVersion: 1 });
+  ledger.handBack(result(2, ["短信登录", "指纹登录"]));
+  const active = (book: Ledger) => [...book.latest().values()].filter(v => !v.closed).map(v => v.request);
+  assert.deepEqual(active(ledger), ["指纹登录"]);
+  const restarted = new Ledger(path, "root");
+  restarted.handBack(result(3, ["短信登录", "邮箱登录"]));
+  assert.deepEqual(active(restarted), ["邮箱登录"]);
+  assert.equal(restarted.handBack(result(3, ["短信登录", "邮箱登录"])), false);
+});
+
 test("话题交回直接记下后续任务，重放不重复，再次交回只换掉没动过的", async t => {
   const result = (revision: number, tasks: { title: string; request: string; decision?: string }[]): SessionItem => ({ type: "topicResult", id: "r" + revision,
     status: "completed", topicSessionId: "topic", mainSessionId: "root", revision, conclusion: "结论", noEvidenceReason: "无", recordPath: "/r", tasks: tasks as TopicResultItem["tasks"] });
@@ -656,7 +708,9 @@ test("话题交回直接记下后续任务，重放不重复，再次交回只�
   assert.equal(new Ledger(path, "root").versions.length, 3);
   const started = root.ledger.versions[0];
   await root.task({ op: "update", taskId: started.taskId, expectedVersion: 1, delegationIds: ["d"] });
-  await emit({ type: "ItemAdded", sessionId: "root", seq: 3, item: result(2, [{ title: "丁", request: "做丁" }]) });
+  await emit({ type: "ItemAdded", sessionId: "root", seq: 3, item: result(2, [
+    { title: "甲", request: "做甲" }, { title: "丁", request: "做丁" },
+  ]) });
   assert.deepEqual(section(root, "todo").map(([title]) => title), ["丁"]);
   assert.equal(root.ledger.latest().get(started.taskId)!.closed, false);
   await emit({ type: "ItemAdded", sessionId: "root", seq: 4, item: result(3, []) });

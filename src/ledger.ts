@@ -34,7 +34,7 @@ interface Version {
   cancelled?: boolean;
   // 留给用户决定的事，明确清除、派出或结束前一直保留。
   decision?: string;
-  // 由话题第几次交回时记下。
+  // 由话题第几次交回时记下或替换。主对话修订或结束任务时不带这个标记。
   topic?: { sessionId: string; revision: number };
   at: number;
   delegationIds: string[];
@@ -43,9 +43,11 @@ interface Version {
 
 export class Ledger {
   readonly file: string;
+  private readonly root: string;
   readonly versions: Version[] = [];
 
   constructor(dir: string, root: string) {
+    this.root = root;
     this.file = join(dir, createHash("sha256").update(root).digest("hex") + ".json");
     if (existsSync(this.file)) {
       const data = JSON.parse(readFileSync(this.file, "utf8"));
@@ -59,15 +61,19 @@ export class Ledger {
     renameSync(temp, this.file);
   }
 
-  add(tasks: Draft[], topic?: Version["topic"]) {
+  private drafts(tasks: Draft[], topic?: Version["topic"]) {
     const linked = tasks.flatMap(task => task.delegationIds ?? []);
     if (new Set(linked).size !== linked.length || linked.some(id => this.owner(id))) throw new Error("Delegation already linked to a task");
-    const added = tasks.map(({ title, request, delegationIds = [], decision }): Version => {
+    return tasks.map(({ title, request, delegationIds = [], decision }): Version => {
       const name = title?.trim() ? title : request;
       if (!name?.trim()) throw new Error("Provide a title or request for every task");
       return { taskId: randomUUID(), version: 1, title: name, request, closed: false, decision: decision || undefined,
         ...(topic && { topic }), at: Date.now(), delegationIds, receipts: [] };
     });
+  }
+
+  add(tasks: Draft[]) {
+    const added = this.drafts(tasks);
     this.versions.push(...added);
     this.save();
     return added;
@@ -83,8 +89,8 @@ export class Ledger {
     const delegationIds = [...new Set(input.delegationIds)].filter(id => this.owner(id)?.taskId !== taskId);
     if (delegationIds.some(id => this.owner(id))) throw new Error("Delegation already linked to a task");
     const closed = op !== "update";
-    // 搭档交回的待决定也要接着留，否则随手改一次要求就会丢。
-    const waiting = last.decision ?? last.receipts.findLast(r => r.summary.decision)?.summary.decision;
+    // 只接着保留直属搭档最新一次交回时仍未解决的问题。
+    const waiting = last.decision ?? [...this.latestReceipts(last.receipts).values()].findLast(r => r.summary.decision)?.summary.decision;
     const next: Version = {
       taskId: last.taskId, version: last.version + 1, title: title ?? last.title, request: request ?? last.request,
       closed, ...(op === "cancel" && { cancelled: true }),
@@ -100,10 +106,18 @@ export class Ledger {
   handBack({ topicSessionId: sessionId, revision, tasks }: TopicResultItem) {
     const earlier = this.versions.filter(v => v.topic?.sessionId === sessionId);
     if (!tasks || earlier.some(v => v.topic!.revision >= revision)) return false;
-    const untouched = earlier.filter(v => this.latest().get(v.taskId) === v && !v.delegationIds.length);
-    for (const { taskId, version } of untouched) this.revise({ op: "cancel", taskId, expectedVersion: version });
-    if (tasks.length) this.add(tasks, { sessionId, revision });
-    return untouched.length + tasks.length > 0;
+    const latest = this.latest();
+    // 主对话改过或结束的同一件事不再重记。话题自己撤回的以后还可以重新交回。
+    const kept = earlier.filter(v => !latest.get(v.taskId)!.topic);
+    const fresh = tasks.filter(t => !kept.some(v => v.title === t.title && v.request === t.request));
+    const topic = { sessionId, revision };
+    const replaced = earlier.filter(v => !v.closed && latest.get(v.taskId) === v).map(v =>
+      ({ ...v, version: v.version + 1, closed: true, cancelled: true, decision: undefined, topic, at: Date.now() }));
+    if (!replaced.length && !fresh.length) return false;
+    // 旧任务的取消和新任务一起落盘，重启重放时不会缺一半。
+    this.versions.push(...replaced, ...this.drafts(fresh, topic));
+    this.save();
+    return true;
   }
 
   owner(id: string) {
@@ -126,15 +140,26 @@ export class Ledger {
     return new Map(this.versions.map(v => [v.taskId, v]));
   }
 
+  // 委派编号只在父会话内唯一，回执也可能乱序抵达。
+  private latestReceipts(receipts: Receipt[]) {
+    const latest = new Map<string, Receipt>();
+    for (const receipt of receipts) {
+      if (receipt.parentSessionId !== this.root) continue;
+      const old = latest.get(receipt.delegationId);
+      if (!old || receipt.revision > old.revision) latest.set(receipt.delegationId, receipt);
+    }
+    return latest;
+  }
+
   // 每个任务取最新版本，附各版直属委派的当前状态和最近一次摘要。
-  overview(root: string, delegations: Delegation[]) {
+  overview(delegations: Delegation[]) {
     return [...this.latest().values()].map(({ taskId, version, title, closed, cancelled, decision }) => {
       if (closed) return { taskId, version, title, closed, ...(cancelled && { cancelled }) };
       const versions = this.versions.filter(v => v.taskId === taskId);
-      const receipts = versions.flatMap(v => v.receipts).filter(r => r.parentSessionId === root);
+      const receipts = this.latestReceipts(versions.flatMap(v => v.receipts));
       return { taskId, version, title, ...(decision && { decision }), delegations: versions.flatMap(v => v.delegationIds).map(delegationId => {
-        const edge = delegations.find(d => d.parentSessionId === root && d.id === delegationId);
-        const last = receipts.filter(r => r.delegationId === delegationId).sort((a, b) => b.revision - a.revision)[0];
+        const edge = delegations.find(d => d.parentSessionId === this.root && d.id === delegationId);
+        const last = receipts.get(delegationId);
         return { delegationId, state: edge?.state, childSessionId: edge?.childSessionId,
           ...(last && { revision: last.revision, result: last.summary }) };
       }) };

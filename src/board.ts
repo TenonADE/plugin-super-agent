@@ -97,7 +97,10 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     if (!decision || !["reported", "completed"].includes(d.state)) continue;
     if (ledger.handled(d.id, card.endedAt)) continue;
     // 用户在总管对话里答复。
-    need(d, { id: "decision/" + d.id, title: decision, updatedAt: card.endedAt, ...session(root) });
+    const owner = ledger.owner(d.id);
+    const id = "decision/" + d.id;
+    need(d, { ...(owner ? { id: "task/" + owner.taskId + "/" + id, actions: ["cancel"] } : { id }),
+      title: decision, updatedAt: card.endedAt, ...session(root) });
   }
 
   const tasks: PluginViewItem[] = [];
