@@ -1,4 +1,4 @@
-// 任务面板：一位总管的“等你决定”“进行中”和“已结束”。只填 ID，电脑、项目和 Agent 的名称由客户端显示。
+// 任务面板：一位总管的“等你决定”“未开始”“进行中”和“已结束”。只填 ID，电脑、项目和 Agent 的名称由客户端显示。
 import { clipText, type Delegation, type DelegationPermissionMode } from "@tenonade/protocol";
 import type { LocalizedText, PluginListView, PluginViewItem } from "@tenonade/protocol/plugin-rpc";
 import type { Ledger } from "./ledger.ts";
@@ -14,6 +14,7 @@ const status = {
   returned: { status: { zh: "已交回", en: "Handed back" } },
   running: { status: { zh: "进行中", en: "In progress" }, tone: "running" },
   error: { status: { zh: "出错", en: "Error" }, tone: "error" },
+  todo: { status: { zh: "未开始", en: "Not started" } },
   done: { status: { zh: "完成", en: "Done" }, tone: "success" },
   cancelled: { status: { zh: "已取消", en: "Cancelled" } },
 } satisfies Record<string, Pick<PluginViewItem, "status" | "tone">>;
@@ -96,16 +97,19 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     if (!decision || !["reported", "completed"].includes(d.state)) continue;
     if (ledger.handled(d.id, card.endedAt)) continue;
     // 用户在总管对话里答复。
-    need(d, { id: "decision/" + d.id, title: decision, updatedAt: card.endedAt, ...session(root) });
+    const owner = ledger.owner(d.id);
+    const id = "decision/" + d.id;
+    need(d, { ...(owner ? { id: "task/" + owner.taskId + "/" + id, actions: ["cancel"] } : { id }),
+      title: decision, updatedAt: card.endedAt, ...session(root) });
   }
 
   const tasks: PluginViewItem[] = [];
   const handoff = busy ? "domo" : "returned";
-  const row = (d: Delegation, title: LocalizedText, version?: { closed: boolean; at: number; decision?: string }) => {
+  const row = (d: Delegation, title: LocalizedText, version?: { closed: boolean; cancelled?: boolean; at: number; decision?: string }) => {
     const card = queue.card(d);
     const receipt = card?.receipt;
     const offline = unreachable(d) && !["completed", "reported", "cancelled", "failed"].includes(d.state);
-    const state = d.state === "cancelled" ? "cancelled" : version?.closed ? "done"
+    const state = d.state === "cancelled" || version?.cancelled ? "cancelled" : version?.closed ? "done"
       : waiting.has(d.id) || version?.decision ? "you"
         : d.state === "failed" || offline ? "error"
           : d.state === "completed" || d.state === "reported" ? version ? handoff : "done"
@@ -130,9 +134,9 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     });
   };
   if (ledger) for (const version of ledger.latest().values()) {
-    const { taskId, title, closed, decision, at } = version;
+    const { taskId, title, request, closed, cancelled, decision, at } = version;
     if (decision && !closed) {
-      needs.push({ id: "task/" + taskId, title: decision, detail: title, updatedAt: at, group: "needs", tone: "waiting", ...session(root) });
+      needs.push({ id: "task/" + taskId, title: decision, detail: title, updatedAt: at, group: "needs", tone: "waiting", actions: ["cancel"], ...session(root) });
     }
     // 返工后只看新派出的，旧的还在进行时才保留。
     const versions = ledger.versions.filter(v => v.taskId === taskId);
@@ -141,9 +145,10 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
       (waiting.has(d.id) || ["queued", "accepted", "running", "awaiting_input"].includes(d.state))));
     for (const d of shown) row(d, shown.length > 1 ? [title, name(d)].filter(Boolean).join(" · ") : title, version);
     if (!shown.length) {
-      const state = closed ? "done" : decision ? "you" : handoff;
-      tasks.push({ id: "task/" + taskId, title, ...status[state],
-        group: closed || state === "returned" ? "finished" : "tasks", updatedAt: at, ...session(root) });
+      // 派过但读不到委派的不算未开始。
+      const state = cancelled ? "cancelled" : closed ? "done" : decision ? "you" : current ? handoff : "todo";
+      tasks.push({ id: "task/" + taskId, title, ...status[state], ...(state === "todo" && { detail: request && line(request) }), ...(!closed && { actions: ["cancel"] }),
+        group: state === "todo" ? state : closed || state === "returned" ? "finished" : "tasks", updatedAt: at, ...session(root) });
     }
   }
   for (const d of direct) if (!ledger?.owner(d.id)) row(d, name(d) ?? { zh: "未命名任务", en: "Untitled task" });
@@ -163,10 +168,11 @@ export function board({ binding, queue, ledger, topics, busy }: Root): PluginLis
     type: "list",
     groups: [
       { id: "needs", title: { zh: "等你决定", en: "Needs your decision" }, empty: { zh: "没有需要你决定的事", en: "Nothing needs your decision" } },
+      { id: "todo", title: { zh: "未开始", en: "Not started" } },
       { id: "tasks", title: { zh: "进行中", en: "In progress" }, empty: { zh: "没有正在进行的任务", en: "No tasks in progress" } },
       { id: "finished", title: { zh: "已结束", en: "Finished" }, collapsed: true },
     ],
-    items: [...needs, ...tasks.filter(item => item.group === "tasks"), ...finished],
+    items: [...needs, ...tasks.filter(item => item.group === "todo"), ...tasks.filter(item => item.group === "tasks"), ...finished],
     badge: needs.length ? String(needs.length) : undefined,
   };
 }

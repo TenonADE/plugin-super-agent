@@ -45,6 +45,14 @@ async function dispatch(request: PluginRpcRequest): Promise<PluginRpcResult> {
       await root.refresh();
       return { content: board(root) };
     }
+    case "action.invoke": {
+      const { actionId, itemId, context } = request.params;
+      const root = roots.get(context.sessionId ?? "");
+      if (!root || actionId !== "cancel" || !itemId?.startsWith("task/")) throw new Error("Unknown action");
+      // 同一个任务可以有多个搭档交回的待决定事项，后缀只用来区分行。
+      root.cancel(itemId.split("/", 2)[1]);
+      return { type: "PluginActionResult", text: "" };
+    }
     case "shutdown":
       for (const root of roots.values()) root.close();
       return null;

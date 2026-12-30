@@ -72,6 +72,7 @@ export class Root {
   private follow(sessionId: string, item: SessionItem, queue: Queue) {
     // 话题本身的原生子 Agent 不属于派给搭档的任务。
     if (item.type === "subagent" && !this.topics.has(sessionId)) void this.watch(item.childSessionId, queue);
+    if (item.type === "topicResult" && queue === this.queue && this.ledger.handBack(item)) this.changed();
     if (item.type !== "delegation") return;
     const { delegation: d, receipt } = item;
     if (d.childSessionId && !d.targetPeerId) void this.watch(d.childSessionId, queue);
@@ -139,8 +140,12 @@ export class Root {
   }
 
   private remind(reason: string, unknownDelegationId?: string) {
+    this.wake(reason + ". Check the ledger with task list. Ask the user before retrying or switching provider or harness.", unknownDelegationId);
+  }
+
+  private wake(text: string, unknownDelegationId?: string) {
     const { sessionId } = this.binding;
-    void this.host.wake(sessionId, reason + ". Check the ledger with task list. Ask the user before retrying or switching provider or harness.", unknownDelegationId)
+    void this.host.wake(sessionId, text, unknownDelegationId)
       .catch((error: Error) => {
         if (this.stop.signal.aborted) return;
         this.queue.unavailable.set(sessionId, error.message);
@@ -168,7 +173,7 @@ export class Root {
       return;
     }
     if (event.type === "ItemAdded" || event.type === "ItemUpdated") {
-      if (!["delegation", "subagent", "question", "approval"].includes(event.item.type)) return;
+      if (!["delegation", "subagent", "question", "approval", "topicResult"].includes(event.item.type)) return;
       const item = event.item;
       if (queue === this.queue && item.type === "delegation") this.checkUnknown(item);
       this.follow(event.sessionId, item, queue);
@@ -182,20 +187,22 @@ export class Root {
     if (queue.event(event) || busy !== this.busy) this.changed();
   }
 
-  // 换上下文时带上未完成的任务，最近改过的在前。要求最多占一半，给其他任务和委派摘要留位置。
+  // 换上下文时带上未完成的任务。等用户决定和还没派发的在前，它们没有别处可查，其余按最近改过的排。
+  // 要求最多占一半，给其他任务和委派摘要留位置。
   async context(maxTokens: number): Promise<ContextCollectResult> {
     await this.refreshTree();
     const { sessionId } = this.binding;
     const recency = (taskId: string) => this.ledger.versions.findLastIndex(v => v.taskId === taskId);
-    const open = this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []).filter(task => !task.closed)
-      .sort((a, b) => recency(b.taskId) - recency(a.taskId));
+    const rank = (task: { decision?: string; delegations: unknown[] }) => task.decision ? 0 : task.delegations.length ? 2 : 1;
+    const open = this.ledger.overview(this.queue.tree?.delegations ?? []).flatMap(task => "delegations" in task ? [task] : [])
+      .sort((a, b) => rank(a) - rank(b) || recency(b.taskId) - recency(a.taskId));
     const share = Math.floor(maxTokens / 2 / Math.max(1, open.length));
     const endedAt = (id: string) => [...this.queue.cards.values()]
       .find(({ delegation: d }) => d.parentSessionId === sessionId && d.id === id)?.endedAt;
-    const entries = open.map(({ taskId, version, title, decision, delegations = [] }) => [
+    const entries = open.map(({ taskId, version, title, decision, delegations }) => [
       `${title} (taskId ${taskId}, version ${version})`,
       ...this.request(taskId, title, share),
-      ...(decision ? ["user decision needed: " + decision] : []),
+      ...(decision ? ["user decision needed: " + decision] : delegations.length ? [] : ["not started"]),
       ...delegations.map(({ delegationId, state, childSessionId, result }) => [
         `delegation ${delegationId}: ${state ?? "unknown"}${childSessionId ? `, session ${childSessionId}` : ""}`,
         ...(result ? [`${result.outcome ?? "reply"}: ${result.text}`] : []),
@@ -222,14 +229,23 @@ export class Root {
       if (taskId) return JSON.stringify({ versions: this.ledger.versions.filter(v => v.taskId === taskId) });
       const { sessionId } = this.binding;
       return JSON.stringify({
-        tasks: this.ledger.overview(sessionId, this.queue.tree?.delegations ?? []),
+        tasks: this.ledger.overview(this.queue.tree?.delegations ?? []),
         attention: this.queue.rows(sessionId, this.ledger).sort((a, b) => a.rank - b.rank),
       });
     }
     if (readOnly) throw new Error("Topics can only list tasks. The main conversation updates them");
-    const version = this.ledger.revise(input);
+    const saved = input.op === "add" ? this.ledger.add(input.tasks ?? []) : this.ledger.revise(input);
     for (const item of this.queue.cards.values()) this.follow(item.delegation.parentSessionId, item, this.queue);
     this.changed();
-    return JSON.stringify(version);
+    return JSON.stringify(saved);
+  }
+
+  /** 用户在面板上取消。Domo 可能正按旧要求安排，所以要告诉它。 */
+  cancel(taskId: string) {
+    const last = this.ledger.latest().get(taskId);
+    if (!last || last.closed) return;
+    this.ledger.revise({ op: "cancel", taskId, expectedVersion: last.version });
+    this.changed();
+    this.wake(`The user cancelled the task "${last.title}" on the board. Stop any work on it. No reply is needed otherwise.`);
   }
 }
