@@ -335,15 +335,15 @@ test("搭档交回后跟随 Domo 开工和停下，保留台账与模型待办",
 
 test("没派发的任务一直列在未开始，和 Domo 忙不忙无关，仍优先等用户决定", async t => {
   const { root, entities, emit } = await setup(t);
-  await add(root, { title: "整理" });
+  await add(root, { title: "整理", request: "按项目归类\n先列清单" });
   await add(root, { title: "发布", decision: "发布吗？" });
   entities.push({ ...session, background: true });
   await emit({ type: "SnapshotRequired", sessionId: "root", seq: 2 });
   assert.deepEqual(section(root, "tasks"), [["发布", "等你", undefined]]);
-  assert.deepEqual(section(root, "todo"), [["整理", "未开始", undefined]]);
+  assert.deepEqual(section(root, "todo"), [["整理", "未开始", "按项目归类"]]);
   assert.equal(board(root).badge, "1");
   await emit({ type: "SessionUpdated", sessionId: "root", seq: 3, session });
-  assert.deepEqual(section(root, "todo"), [["整理", "未开始", undefined]]);
+  assert.deepEqual(section(root, "todo"), [["整理", "未开始", "按项目归类"]]);
   assert.deepEqual(section(root, "finished"), []);
 });
 

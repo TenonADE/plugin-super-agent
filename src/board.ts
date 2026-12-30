@@ -131,7 +131,7 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     });
   };
   if (ledger) for (const version of ledger.latest().values()) {
-    const { taskId, title, closed, cancelled, decision, at } = version;
+    const { taskId, title, request, closed, cancelled, decision, at } = version;
     if (decision && !closed) {
       needs.push({ id: "task/" + taskId, title: decision, detail: title, updatedAt: at, group: "needs", tone: "waiting", actions: ["cancel"], ...session(root) });
     }
@@ -144,7 +144,7 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     if (!shown.length) {
       // 派过但读不到委派的不算未开始。
       const state = cancelled ? "cancelled" : closed ? "done" : decision ? "you" : current ? handoff : "todo";
-      tasks.push({ id: "task/" + taskId, title, ...status[state], ...(!closed && { actions: ["cancel"] }),
+      tasks.push({ id: "task/" + taskId, title, ...status[state], ...(state === "todo" && { detail: request && line(request) }), ...(!closed && { actions: ["cancel"] }),
         group: state === "todo" ? state : closed || state === "returned" ? "finished" : "tasks", updatedAt: at, ...session(root) });
     }
   }
