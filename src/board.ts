@@ -71,7 +71,7 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     if (!ledger && sessionId === root) continue;
     for (const item of dialogs.values()) {
       if (item.type === "approval" && item.reviewingSession) continue;
-      const prompt = line(item.prompt);
+      const prompt = item.prompt.trim();
       need(byChild(sessionId), {
         id: `${sessionId}/${item.id}`, updatedAt: item.startedAt, ...session(sessionId, undefined, item.id),
         title: item.type === "question" ? prompt || pendingText("question") : { zh: "是否批准：" + prompt, en: "Approve: " + prompt },
@@ -82,7 +82,7 @@ function rows(root: string, queue: Queue, ledger?: Ledger, busy = false) {
     if (unreachable(d)) continue;
     for (const ref of pending) {
       if (queue.dialogs.get(ref.sessionId)?.has(ref.itemId)) continue;
-      const prompt = ref.approval && line(ref.approval.prompt);
+      const prompt = ref.approval?.prompt.trim();
       need(d, {
         id: `${ref.sessionId}/${ref.itemId}`, ...session(ref.sessionId, peerOf(d), ref.itemId),
         title: prompt ? { zh: "是否批准：" + prompt, en: "Approve: " + prompt } : pendingText(ref.kind),

@@ -525,6 +525,20 @@ test("任务面板列出各种等用户的事，点开到能处理的会话，�
   for (const { title, detail, status } of view.items) assert.doesNotMatch(JSON.stringify([title, detail, status]), /child-|root|awaiting_input|unknown|\bpi\b/);
 });
 
+test("等你决定保留多行提问、审批和远端审批预览的完整文字", async t => {
+  const prompt = "核对发布清单\n" + "检查升级步骤。".repeat(32) + "\n是否运行 `pnpm migrate`？";
+  const remote = card("remote", "awaiting_input");
+  Object.assign(remote.delegation, { deviceId: "other", targetPeerId: "peer" });
+  remote.pending = [{ deviceId: "other", sessionId: "child-remote", itemId: "ap", turnId: "t", kind: "approval", status: "pending",
+    approval: { prompt, options: ["allowOnce", "deny"], tool: { kind: "execute", title: "迁移", inputSummary: "pnpm migrate" } } }];
+  const { root } = await setup(t, [
+    { type: "question", id: "q", turnId: "t", parentItemId: "p", status: "pending", prompt, options: [], multiSelect: false, allowFreeText: true, secret: false },
+    { ...approval("own"), prompt }, remote,
+  ]);
+  await root.refresh();
+  assert.deepEqual(section(root, "needs").map(row => row[0]), [prompt, "是否批准：" + prompt, "是否批准：" + prompt]);
+});
+
 test("失联后缓存的审批和提问不算待办，重连后按当前状态计数", async t => {
   const remote = card("remote", "awaiting_input");
   Object.assign(remote.delegation, { deviceId: "other", targetPeerId: "peer" });
