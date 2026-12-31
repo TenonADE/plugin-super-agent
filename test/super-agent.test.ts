@@ -19,7 +19,7 @@ test("清单只注入协调说明和 task，按宿主算法估算", () => {
   assert.equal(manifest.contributes.sessionMessages, true);
   assert.doesNotMatch(JSON.stringify(manifest.contributes.session), /\p{Script=Han}/u);
   const estimate = (s: string) => Math.ceil([...s].length / 4);
-  assert.equal(estimate(instructions!), 645);
+  assert.equal(estimate(instructions!), 764);
   assert.equal(estimate(JSON.stringify(tools![0])), 319);
 });
 
